@@ -1,0 +1,42 @@
+services:
+  g1_tour_guide_humble:
+    image: g1_tour_guide:humble-dev
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.g1.ros
+      network: host
+    container_name: g1_tour_guide_humble
+    network_mode: host
+    shm_size: "4gb"
+    working_dir: /home/swf/ROBOT/g1_tour_guide
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]
+    volumes:
+      - /home/swf/ROBOT/g1_tour_guide:/home/swf/ROBOT/g1_tour_guide
+      - /home/swf/ROBOT/from_4090:/home/swf/ROBOT/from_4090:ro
+      - /home/swf/ROBOT/g1_nav:/home/swf/ROBOT/g1_nav:ro
+      - /home/swf/.ssh:/home/swf/.ssh:ro
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    environment:
+      - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-21}
+      - DISPLAY=${DISPLAY:-:0}
+      - QT_X11_NO_MITSHM=1
+      - CONSOLE_PORT=${CONSOLE_PORT:-8090}
+      - AGIBOT_PROJECT_ROOT=/home/swf/ROBOT/g1_tour_guide
+      - AGIBOT_TOUR_GUIDE_ROOT=/home/swf/ROBOT/g1_tour_guide
+      - ROBOT_TYPE=g1
+      - ENABLE_LOCOMOTION=false
+      - ENABLE_GESTURES=false
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - TZ=Asia/Shanghai
+      - NO_PROXY=localhost,127.0.0.1,::1,192.168.1.0/24,10.0.1.0/24
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

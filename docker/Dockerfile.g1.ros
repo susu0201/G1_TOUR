@@ -1,0 +1,63 @@
+# Standalone ROS 2 Humble container for Unitree G1 Tour Guide on RTX 5090 (Ubuntu 24.04 host).
+ARG BASE_IMAGE=docker.m.daocloud.io/library/ros:humble-ros-base
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Speed up Ubuntu & ROS 2 apt downloads in China
+RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list && \
+    if [ -f /etc/apt/sources.list.d/ros2.list ]; then \
+      sed -i 's|http://packages.ros.org/ros2/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu|g' /etc/apt/sources.list.d/ros2.list; \
+    fi
+
+# Configure Tsinghua PyPI mirror
+RUN printf '[global]\nindex-url = https://pypi.tuna.tsinghua.edu.cn/simple\ntrusted-host = pypi.tuna.tsinghua.edu.cn\n' > /etc/pip.conf
+
+# Install ROS 2 Humble CycloneDDS, full Nav2 (Smac2D + MPPI + RPP + Voxel costmap), and runtime tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-humble-rmw-cyclonedds-cpp \
+    ros-humble-navigation2 \
+    ros-humble-nav2-bringup \
+    ros-humble-nav2-mppi-controller \
+    ros-humble-pointcloud-to-laserscan \
+    python3-pip \
+    python3-scipy \
+    python3-numpy \
+    python3-yaml \
+    python3-pil \
+    python3-opencv \
+    openssh-client \
+    curl \
+    iputils-ping \
+    net-tools \
+    g++ \
+    cmake \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install lightweight Web Console & API dependencies
+RUN pip3 install --no-cache-dir \
+    "flask>=3.0.0" \
+    flask-cors \
+    waitress \
+    "fastapi>=0.110.0" \
+    "uvicorn[standard]>=0.29.0" \
+    "httpx>=0.27.0" \
+    requests \
+    websockets \
+    "python-multipart>=0.0.9" \
+    "pyyaml>=6.0"
+
+ARG USER_NAME=swf
+ARG USER_UID=1001
+ARG USER_GID=1001
+RUN if ! getent group "${USER_GID}" >/dev/null 2>&1; then \
+      groupadd -g "${USER_GID}" "${USER_NAME}"; \
+    fi && \
+    if ! id -u "${USER_NAME}" >/dev/null 2>&1; then \
+      useradd -m -u "${USER_UID}" -g "${USER_GID}" -s /bin/bash "${USER_NAME}"; \
+    fi
+
+RUN printf '\n# g1_tour_guide ROS 2 Humble setup\nif [ -f /opt/ros/humble/setup.bash ]; then\n  source /opt/ros/humble/setup.bash\nfi\nif [ -f /home/swf/ROBOT/g1_tour_guide/ros2_ws/install/setup.bash ]; then\n  source /home/swf/ROBOT/g1_tour_guide/ros2_ws/install/setup.bash\nfi\n' >> "/home/${USER_NAME}/.bashrc"
+
+USER ${USER_NAME}
+WORKDIR /home/swf/ROBOT/g1_tour_guide
