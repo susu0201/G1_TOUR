@@ -1,0 +1,302 @@
+// Lean, non-trapping Unitree G1 PC2 UDP Velocity Bridge (Unitree SDK2).
+//
+// Enforces ONLY essential, transparent hardware safety rules:
+//   1. Physical RC override (highest priority, 2.0s cooldown after stick returns neutral)
+//   2. Excessive tilt guard (> 12 deg) or estop / enable=false -> zero velocity
+//   3. Watchdog timeout (0.80s without 5090 UDP packet) -> zero velocity
+//   4. Clean speed clamping -> LocoClient::SetVelocity(vx, vy, wz, 0.25f)
+//
+// No brittle PC1 RPC echo loops, no 85cm spherical near-field traps, no one-shot SSH lockouts.
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include <unitree/idl/go2/WirelessController_.hpp>
+#include <unitree/idl/hg/LowState_.hpp>
+#include <unitree/robot/channel/channel_factory.hpp>
+#include <unitree/robot/channel/channel_subscriber.hpp>
+#include <unitree/robot/g1/loco/g1_loco_client.hpp>
+
+namespace {
+
+using LowState = unitree_hg::msg::dds_::LowState_;
+using WirelessController = unitree_go::msg::dds_::WirelessController_;
+using unitree::robot::g1::LocoClient;
+
+constexpr int kDefaultPort = 19520;
+constexpr double kWatchdogSec = 0.80;
+constexpr double kRcCooldownSec = 2.00;
+constexpr double kMaxTiltRad = 0.21;  // ~12 degrees
+constexpr float kMaxVx = 0.40f;
+constexpr float kMinVx = -0.15f;
+constexpr float kMaxVy = 0.15f;
+constexpr float kMaxWz = 0.60f;
+
+std::atomic<bool> g_running{true};
+
+void handle_signal(int) { g_running.store(false); }
+
+double steady_sec() {
+  return std::chrono::duration<double>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// Tiny zero-dependency JSON field parsers for compact 5090 UDP datagrams
+bool parse_json_double(const std::string& s, const char* key, double& out) {
+  std::string pat = std::string("\"") + key + "\":";
+  auto pos = s.find(pat);
+  if (pos == std::string::npos) return false;
+  pos += pat.size();
+  while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t')) ++pos;
+  char* end = nullptr;
+  double v = std::strtod(s.c_str() + pos, &end);
+  if (end == s.c_str() + pos || !std::isfinite(v)) return false;
+  out = v;
+  return true;
+}
+
+bool parse_json_bool(const std::string& s, const char* key, bool& out) {
+  std::string pat = std::string("\"") + key + "\":";
+  auto pos = s.find(pat);
+  if (pos == std::string::npos) return false;
+  pos += pat.size();
+  while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t')) ++pos;
+  if (s.compare(pos, 4, "true") == 0) {
+    out = true;
+    return true;
+  }
+  if (s.compare(pos, 5, "false") == 0) {
+    out = false;
+    return true;
+  }
+  return false;
+}
+
+bool decode_rc_active(const std::array<uint8_t, 40>& raw) {
+  if (raw[0] != 0x55 || raw[1] != 0x51) return false;
+  unsigned buttons = raw[2] | (unsigned(raw[3]) << 8);
+  if (buttons != 0) return true;
+  for (int pos = 4; pos <= 20; pos += 4) {
+    float axis = 0.0f;
+    std::memcpy(&axis, raw.data() + pos, sizeof(axis));
+    if (!std::isfinite(axis) || std::fabs(axis) > 0.01f) return true;
+  }
+  return false;
+}
+
+struct SharedState {
+  std::mutex mx;
+  double last_low_t = -1.0;
+  double tilt_rad = 0.0;
+  double rc_override_until = 0.0;
+  bool rc_raw_active = false;
+  float battery_pct = -1.0f;
+
+  // Latest UDP command from 5090
+  double last_cmd_t = -1.0;
+  double cmd_vx = 0.0;
+  double cmd_vy = 0.0;
+  double cmd_wz = 0.0;
+  bool cmd_enable = false;
+  bool cmd_estop = true;
+  bool has_peer = false;
+  sockaddr_in peer_addr{};
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::signal(SIGINT, handle_signal);
+  std::signal(SIGTERM, handle_signal);
+
+  std::string iface = (argc >= 2 && argv[1][0]) ? argv[1] : "eth0";
+  int port = (argc >= 3) ? std::atoi(argv[2]) : kDefaultPort;
+
+  std::fprintf(stderr, "[g1_pc2_vel_bridge] Initializing Unitree SDK2 on iface=%s, UDP port=%d\n",
+               iface.c_str(), port);
+  unitree::robot::ChannelFactory::Instance()->Init(0, iface);
+
+  SharedState st;
+
+  auto low_sub = unitree::robot::ChannelFactory::Instance()->CreateRecvChannel<LowState>(
+      "rt/lowstate",
+      [&st](const void* ptr) {
+        const auto& m = *static_cast<const LowState*>(ptr);
+        const double now = steady_sec();
+        const auto rpy = m.imu_state().rpy();
+        double tilt = 0.0;
+        if (std::isfinite(rpy[0]) && std::isfinite(rpy[1])) {
+          tilt = std::hypot(double(rpy[0]), double(rpy[1]));
+        }
+        const bool rc_now = decode_rc_active(m.wireless_remote());
+        std::lock_guard<std::mutex> lk(st.mx);
+        st.last_low_t = now;
+        st.tilt_rad = tilt;
+        st.rc_raw_active = rc_now;
+        if (rc_now) {
+          st.rc_override_until = std::max(st.rc_override_until, now + kRcCooldownSec);
+        }
+      },
+      1);
+
+  auto pad_sub = unitree::robot::ChannelFactory::Instance()->CreateRecvChannel<WirelessController>(
+      "rt/wirelesscontroller",
+      [&st](const void* ptr) {
+        const auto& m = *static_cast<const WirelessController*>(ptr);
+        const bool active = m.keys() != 0 || std::fabs(m.lx()) > 0.01f || std::fabs(m.ly()) > 0.01f ||
+                            std::fabs(m.rx()) > 0.01f || std::fabs(m.ry()) > 0.01f;
+        if (active) {
+          const double now = steady_sec();
+          std::lock_guard<std::mutex> lk(st.mx);
+          st.rc_raw_active = true;
+          st.rc_override_until = std::max(st.rc_override_until, now + kRcCooldownSec);
+        }
+      },
+      1);
+
+  LocoClient loco;
+  loco.SetTimeout(0.25f);
+  loco.Init();
+
+  int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
+  if (sock < 0) {
+    std::perror("socket");
+    return 1;
+  }
+  int reuse = 1;
+  ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+  timeval tv{};
+  tv.tv_sec = 0;
+  tv.tv_usec = 10000;  // 10ms poll
+  ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = INADDR_ANY;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    std::perror("bind");
+    ::close(sock);
+    return 1;
+  }
+
+  std::fprintf(stderr, "[g1_pc2_vel_bridge] Ready on UDP :%d (waiting for 5090 commands)\n", port);
+
+  bool was_driving = false;
+  double last_tick = steady_sec();
+  char buf[2048];
+
+  while (g_running.load()) {
+    // Drain all pending UDP packets
+    while (true) {
+      sockaddr_in src{};
+      socklen_t slen = sizeof(src);
+      ssize_t n = ::recvfrom(sock, buf, sizeof(buf) - 1, MSG_DONTWAIT,
+                             reinterpret_cast<sockaddr*>(&src), &slen);
+      if (n <= 0) break;
+      buf[n] = '\0';
+      std::string s(buf, static_cast<size_t>(n));
+      double vx = 0.0, vy = 0.0, wz = 0.0;
+      bool en = false, es = true;
+      parse_json_double(s, "vx", vx);
+      parse_json_double(s, "vy", vy);
+      parse_json_double(s, "wz", wz);
+      parse_json_bool(s, "enable", en);
+      parse_json_bool(s, "estop", es);
+      const double now = steady_sec();
+      std::lock_guard<std::mutex> lk(st.mx);
+      st.cmd_vx = vx;
+      st.cmd_vy = vy;
+      st.cmd_wz = wz;
+      st.cmd_enable = en;
+      st.cmd_estop = es;
+      st.last_cmd_t = now;
+      st.peer_addr = src;
+      st.has_peer = true;
+    }
+
+    const double now = steady_sec();
+    if (now - last_tick < 0.05) {  // 20 Hz control loop
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      continue;
+    }
+    last_tick = now;
+
+    bool rc_override = false;
+    bool watchdog_ok = false;
+    bool tilt_ok = true;
+    bool enable = false;
+    bool estop = true;
+    double tilt_deg = 0.0;
+    float vx = 0.0f, vy = 0.0f, wz = 0.0f;
+    bool has_peer = false;
+    sockaddr_in peer{};
+
+    {
+      std::lock_guard<std::mutex> lk(st.mx);
+      rc_override = st.rc_raw_active || (now < st.rc_override_until);
+      watchdog_ok = (st.last_cmd_t > 0.0) && ((now - st.last_cmd_t) <= kWatchdogSec);
+      tilt_deg = st.tilt_rad * 180.0 / M_PI;
+      tilt_ok = (st.tilt_rad <= kMaxTiltRad);
+      enable = st.cmd_enable;
+      estop = st.cmd_estop;
+      vx = std::clamp(static_cast<float>(st.cmd_vx), kMinVx, kMaxVx);
+      vy = std::clamp(static_cast<float>(st.cmd_vy), -kMaxVy, kMaxVy);
+      wz = std::clamp(static_cast<float>(st.cmd_wz), -kMaxWz, kMaxWz);
+      has_peer = st.has_peer;
+      peer = st.peer_addr;
+    }
+
+    const bool allow_drive = (!rc_override) && (!estop) && enable && watchdog_ok && tilt_ok;
+    const bool nonzero = (std::fabs(vx) > 0.005f || std::fabs(vy) > 0.005f || std::fabs(wz) > 0.005f);
+
+    float applied_vx = 0.0f, applied_vy = 0.0f, applied_wz = 0.0f;
+    if (allow_drive && nonzero) {
+      loco.SetVelocity(vx, vy, wz, 0.25f);
+      applied_vx = vx;
+      applied_vy = vy;
+      applied_wz = wz;
+      was_driving = true;
+    } else if (was_driving) {
+      // Send a single clean stop frame and then stay quiet so we never fight the physical RC
+      loco.SetVelocity(0.0f, 0.0f, 0.0f, 0.25f);
+      was_driving = false;
+    }
+
+    if (has_peer) {
+      char rep[256];
+      int rlen = std::snprintf(
+          rep, sizeof(rep),
+          "{\"rc_override\":%s,\"tilt_deg\":%.2f,\"watchdog_ok\":%s,\"applied_vx\":%.3f,\"applied_wz\":%.3f,\"battery_pct\":-1}",
+          rc_override ? "true" : "false", tilt_deg, watchdog_ok ? "true" : "false",
+          applied_vx, applied_wz);
+      if (rlen > 0) {
+        ::sendto(sock, rep, static_cast<size_t>(rlen), MSG_DONTWAIT,
+                 reinterpret_cast<sockaddr*>(&peer), sizeof(peer));
+      }
+    }
+  }
+
+  if (was_driving) {
+    loco.SetVelocity(0.0f, 0.0f, 0.0f, 0.25f);
+  }
+  ::close(sock);
+  std::fprintf(stderr, "[g1_pc2_vel_bridge] Shutdown clean.\n");
+  return 0;
+}

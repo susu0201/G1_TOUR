@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Persistent PC2 ROS 2 Foxy -> 5090 TCP Sensor Streamer for G1 AS2 Localization.
+
+Subscribes to:
+  - /utlidar/imu_livox_mid360 (sensor_msgs/Imu)
+  - /dog_odom                 (nav_msgs/Odometry)
+  - /utlidar/cloud_livox_mid360 (sensor_msgs/PointCloud2)
+
+Streams synchronized binary AS2 frames directly over TCP :19521 to 5090 g1_as2_localizer.
+Automatically accepts reconnections from 5090 without restarting PC2.
+"""
+from __future__ import annotations
+
+import math
+import socket
+import struct
+import sys
+import threading
+import time
+from typing import List, Optional, Tuple
+
+import numpy as np
+
+PACK_STRUCT = struct.Struct("<dddii")
+META_STRUCT = struct.Struct("<ddddddd")
+
+
+def _stamp_ns(msg) -> int:
+    return int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
+
+
+class SensorStreamer:
+    def __init__(self, host: str = "0.0.0.0", port: int = 19521) -> None:
+        self.host = host
+        self.port = port
+        self._lock = threading.Lock()
+        self._client: Optional[socket.socket] = None
+        self._imu: List[Tuple[int, float, float, float, float, float, float]] = []
+        self._odom: Optional[Tuple[int, float, float, float]] = None
+        self._first_ns: Optional[int] = None
+        self._prev_ns: int = 0
+        self._seq: int = 0
+        self._stop = threading.Event()
+
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind((self.host, self.port))
+        self._srv.listen(2)
+        self._srv.settimeout(1.0)
+        self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._accept_thread.start()
+        print(f"[g1_pc2_sensor_stream] Listening on TCP {self.host}:{self.port}", flush=True)
+
+    def _accept_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, addr = self._srv.accept()
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                conn.settimeout(2.0)
+                print(f"[g1_pc2_sensor_stream] 5090 client connected from {addr}", flush=True)
+                with self._lock:
+                    if self._client is not None:
+                        try:
+                            self._client.close()
+                        except Exception:
+                            pass
+                    self._client = conn
+                    self._first_ns = None
+                    self._prev_ns = 0
+                    self._seq = 0
+                    self._imu.clear()
+            except socket.timeout:
+                continue
+            except Exception as exc:
+                if not self._stop.is_set():
+                    print(f"[g1_pc2_sensor_stream] accept warn: {exc}", flush=True)
+
+    def on_imu(self, msg) -> None:
+        w = msg.angular_velocity
+        a = msg.linear_acceleration
+        with self._lock:
+            self._imu.append((_stamp_ns(msg), w.x, w.y, w.z, a.x, a.y, a.z))
+            if len(self._imu) > 1600:
+                self._imu = self._imu[-800:]
+
+    def on_odom(self, msg) -> None:
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        with self._lock:
+            self._odom = (_stamp_ns(msg), float(p.x), float(p.y), float(yaw))
+
+    def on_cloud(self, msg) -> None:
+        with self._lock:
+            conn = self._client
+            if conn is None:
+                self._imu.clear()
+                return
+            if not self._odom or len(self._imu) < 3:
+                return
+            st = _stamp_ns(msg)
+            if st <= self._prev_ns or msg.height != 1 or msg.is_bigendian:
+                return
+            self._prev_ns = st
+            fields = {f.name: f for f in msg.fields}
+            names = ["x", "y", "z", "time"]
+            if not all(k in fields and fields[k].datatype == 7 for k in names):
+                return
+            if not (1000 <= msg.width <= 36000 and len(msg.data) == msg.width * msg.point_step):
+                return
+            table = np.frombuffer(
+                msg.data,
+                dtype=np.dtype(
+                    {
+                        "names": names,
+                        "formats": ["<f4"] * 4,
+                        "offsets": [fields[k].offset for k in names],
+                        "itemsize": msg.point_step,
+                    }
+                ),
+            )
+            span = float(table["time"][-1]) * 1e-9
+            if not (0.04 < span < 0.18):
+                return
+            if self._first_ns is None:
+                self._first_ns = st
+            offset = (st - self._first_ns) * 1e-9
+            pkt = table[self._seq % 3 :: 3]
+            pts = np.stack([pkt[k] for k in names], axis=1)
+            if not np.isfinite(pts).all():
+                return
+            pts[:, 3] = pts[:, 3] * 1e-9 - 0.5 * span
+            r2 = np.sum(pts[:, :3] ** 2, axis=1)
+            pts = pts[(r2 > 0.35 ** 2) & (r2 < 19.0 ** 2)]
+            if len(pts) < 100:
+                return
+            samples = self._imu
+            self._imu = []
+            angular = np.array([((a[0] - self._first_ns) * 1e-9, *a[1:4]) for a in samples], dtype="<f8")
+            gravity = np.mean([a[4:] for a in samples], axis=0)
+            ot, ox, oy, oyaw = self._odom
+            self._seq += 1
+            head = PACK_STRUCT.pack(offset + span, offset + span * 0.5, offset + span, len(samples), len(pts))
+            meta = META_STRUCT.pack((ot - self._first_ns) * 1e-9, ox, oy, oyaw, *gravity)
+            payload = head + angular.tobytes() + pts.astype("<f4").tobytes() + meta
+
+        try:
+            conn.sendall(payload)
+        except Exception as exc:
+            print(f"[g1_pc2_sensor_stream] client disconnected ({exc})", flush=True)
+            with self._lock:
+                if self._client is conn:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    self._client = None
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._lock:
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception:
+                    pass
+                self._client = None
+        try:
+            self._srv.close()
+        except Exception:
+            pass
+
+
+def main() -> None:
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from rclpy.node import Node
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Imu, PointCloud2
+
+    port = int(sys.argv[1]) if len(sys.argv) >= 2 else 19521
+    rclpy.init(args=None)
+    node = Node("g1_pc2_sensor_stream")
+    streamer = SensorStreamer(port=port)
+    node.create_subscription(Imu, "/utlidar/imu_livox_mid360", streamer.on_imu, qos_profile_sensor_data)
+    node.create_subscription(Odometry, "/dog_odom", streamer.on_odom, qos_profile_sensor_data)
+    node.create_subscription(PointCloud2, "/utlidar/cloud_livox_mid360", streamer.on_cloud, qos_profile_sensor_data)
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        streamer.close()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

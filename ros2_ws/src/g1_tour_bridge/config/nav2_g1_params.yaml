@@ -1,0 +1,278 @@
+# ROS 2 Humble Nav2 parameters tuned for Unitree G1 EDU Advanced on 18F_edit.
+# Adapted from X2's nav2_x2_params.yaml:
+#   - SmacPlanner2D global planner + KeepoutFilter
+#   - MPPIController (DiffDrive / forward-preferred humanoid gait) + FollowPathRPP fallback
+#   - VoxelLayer (3D dynamic obstacle avoidance & detour from G1 MID-360 /g1/obstacles_cloud)
+#   - Doorway-friendly G1 footprint (robot_radius: 0.28, inflation_radius: 0.42)
+#   - Conservative initial G1 gait speeds (vx_max: 0.35, wz_max: 0.50, min_rotational_vel: 0.18)
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: false
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /slam/localized_odom
+    bt_loop_duration: 10
+    default_server_timeout: 20
+
+controller_server:
+  ros__parameters:
+    use_sim_time: false
+    controller_frequency: 20.0
+    min_x_velocity_threshold: 0.02
+    min_y_velocity_threshold: 0.02
+    min_theta_velocity_threshold: 0.03
+    failure_tolerance: 0.8
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath", "FollowPathRPP"]
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.15
+      movement_time_allowance: 14.0
+
+    general_goal_checker:
+      stateful: true
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 0.25
+
+    FollowPath:
+      plugin: "nav2_mppi_controller::MPPIController"
+      motion_model: "DiffDrive"
+      time_steps: 45
+      model_dt: 0.05
+      batch_size: 1000
+      vx_std: 0.14
+      wz_std: 0.40
+      vx_max: 0.35
+      vx_min: -0.10
+      wz_max: 0.50
+      ax_max: 0.6
+      ax_min: -0.8
+      az_max: 1.2
+      iteration_count: 1
+      prune_distance: 1.5
+      transform_tolerance: 0.30
+      temperature: 0.35
+      gamma: 0.015
+      critics:
+        - "ConstraintCritic"
+        - "CostCritic"
+        - "GoalCritic"
+        - "GoalAngleCritic"
+        - "PathAlignCritic"
+        - "PathFollowCritic"
+        - "PathAngleCritic"
+        - "PreferForwardCritic"
+        - "ObstaclesCritic"
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
+      GoalCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 9.0
+        threshold_to_consider: 1.4
+      GoalAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.0
+        threshold_to_consider: 0.28
+      PreferForwardCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 2.0
+        threshold_to_consider: 0.5
+      ObstaclesCritic:
+        enabled: true
+        cost_power: 1
+        repulsion_weight: 1.5
+        critical_weight: 18.0
+        consider_footprint: false
+        collision_cost: 10000.0
+        collision_margin_distance: 0.08
+        near_goal_distance: 0.45
+      CostCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 2.5
+        critical_cost: 300.0
+        consider_footprint: false
+        collision_cost: 1000000.0
+        near_goal_distance: 0.45
+      PathAlignCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 6.0
+        offset_from_furthest: 14
+        threshold_to_consider: 0.5
+      PathFollowCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 6.0
+        offset_from_furthest: 5
+        threshold_to_consider: 1.2
+      PathAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.0
+        offset_from_furthest: 4
+        threshold_to_consider: 0.5
+
+    FollowPathRPP:
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      desired_linear_vel: 0.30
+      lookahead_dist: 0.60
+      min_lookahead_dist: 0.35
+      max_lookahead_dist: 0.85
+      rotate_to_heading_angular_vel: 0.45
+      max_angular_accel: 2.5
+      transform_tolerance: 0.30
+      use_velocity_scaled_lookahead_dist: true
+      use_rotate_to_heading: true
+      allow_reversing: false
+
+planner_server:
+  ros__parameters:
+    use_sim_time: false
+    expected_planner_frequency: 2.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_smac_planner/SmacPlanner2D"
+      tolerance: 0.35
+      downsample_costmap: false
+      downsampling_factor: 1
+      allow_unknown: false
+      max_iterations: 1000000
+      max_on_approach_iterations: 1000
+      max_planning_time: 2.0
+      cost_travel_multiplier: 2.5
+      use_final_approach_orientation: false
+
+behavior_server:
+  ros__parameters:
+    costmap_topic: local_costmap/costmap_raw
+    footprint_topic: local_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
+    spin:
+      plugin: "nav2_behaviors/Spin"
+    backup:
+      plugin: "nav2_behaviors/BackUp"
+    drive_on_heading:
+      plugin: "nav2_behaviors/DriveOnHeading"
+    wait:
+      plugin: "nav2_behaviors/Wait"
+    global_frame: odom
+    robot_base_frame: base_link
+    transform_tolerance: 0.30
+    use_sim_time: false
+    simulate_ahead_time: 1.5
+    max_rotational_vel: 0.45
+    min_rotational_vel: 0.18
+    rotational_acc_lim: 1.2
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 10.0
+      publish_frequency: 5.0
+      global_frame: odom
+      robot_base_frame: base_link
+      use_sim_time: false
+      rolling_window: true
+      width: 6
+      height: 6
+      resolution: 0.05
+      robot_radius: 0.28
+      plugins: ["voxel_layer", "inflation_layer"]
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: true
+        publish_voxel_map: false
+        origin_z: 0.0
+        z_resolution: 0.11
+        z_voxels: 16
+        max_obstacle_height: 1.70
+        mark_threshold: 0
+        observation_sources: g1_mid360_cloud
+        g1_mid360_cloud:
+          topic: /g1/obstacles_cloud
+          max_obstacle_height: 1.70
+          min_obstacle_height: 0.12
+          clearing: true
+          marking: true
+          data_type: "PointCloud2"
+          raytrace_max_range: 5.0
+          raytrace_min_range: 0.35
+          obstacle_max_range: 4.5
+          obstacle_min_range: 0.35
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 4.5
+        inflation_radius: 0.42
+      always_send_full_costmap: true
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 2.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_link
+      use_sim_time: false
+      robot_radius: 0.28
+      resolution: 0.10
+      track_unknown_space: false
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: g1_mid360_cloud
+        g1_mid360_cloud:
+          topic: /g1/obstacles_cloud
+          max_obstacle_height: 1.70
+          min_obstacle_height: 0.12
+          clearing: true
+          marking: true
+          data_type: "PointCloud2"
+          raytrace_max_range: 5.0
+          raytrace_min_range: 0.35
+          obstacle_max_range: 4.5
+          obstacle_min_range: 0.35
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 4.5
+        inflation_radius: 0.42
+      always_send_full_costmap: true
+
+map_server:
+  ros__parameters:
+    use_sim_time: false
+    yaml_filename: ""
+
+velocity_smoother:
+  ros__parameters:
+    smoothing_frequency: 20.0
+    scale_velocities: false
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.35, 0.0, 0.50]
+    min_velocity: [-0.10, 0.0, -0.50]
+    max_accel: [0.5, 0.0, 1.0]
+    max_decel: [-0.7, 0.0, -1.2]
+    odom_topic: "/slam/localized_odom"
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0
+
+lifecycle_manager_navigation:
+  ros__parameters:
+    use_sim_time: false
+    autostart: true
+    bond_timeout: 10.0
