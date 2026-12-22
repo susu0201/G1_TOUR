@@ -1,0 +1,70 @@
+# G1 Tour Guide GPU Inference Container for RTX 5090 D v2 (24 GB VRAM, CUDA 12.8.1, sm_120)
+# Supports hot-switching between:
+#   - User's Qwen3VL-8B-Instruct-Q4_K_M + mmproj-F16 (from_4090/opt/g1-guide/models)
+#   - X2's Ternary-Bonsai-2.5-27B-Q2_0 + mmproj-Q8_0 (models/bonsai_27b)
+# Plus SenseVoiceSmall ASR + CosyVoice2 streaming TTS + brain_server ReAct Agent.
+ARG BASE_IMAGE=docker.m.daocloud.io/nvidia/cuda:12.8.1-devel-ubuntu22.04
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Asia/Shanghai \
+    HF_ENDPOINT=https://hf-mirror.com \
+    PIP_ROOT_USER_ACTION=ignore
+
+RUN sed -i 's|http://archive.ubuntu.com/ubuntu/|http://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g; s|http://security.ubuntu.com/ubuntu/|http://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' /etc/apt/sources.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+      python3 python3-pip python3-venv python3-dev \
+      git cmake ninja-build build-essential pkg-config \
+      ffmpeg libsndfile1 sox libsox-dev curl ca-certificates tzdata && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG USER_NAME=swf
+ARG USER_UID=1001
+ARG USER_GID=1001
+RUN if ! getent group "${USER_GID}" >/dev/null 2>&1; then groupadd -g "${USER_GID}" "${USER_NAME}"; fi && \
+    if ! id -u "${USER_NAME}" >/dev/null 2>&1; then useradd -m -u "${USER_UID}" -g "${USER_GID}" -s /bin/bash "${USER_NAME}"; fi
+
+RUN printf '[global]\nindex-url = https://pypi.tuna.tsinghua.edu.cn/simple\ntrusted-host = pypi.tuna.tsinghua.edu.cn\n' > /etc/pip.conf
+
+COPY services/brain_server/requirements.txt /tmp/brain_reqs.txt
+RUN pip3 install --no-cache-dir -r /tmp/brain_reqs.txt huggingface_hub modelscope Pillow
+
+# Build upstream llama.cpp with native CUDA sm_120 (RTX 5090 D v2)
+RUN http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}" git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /opt/llama.cpp && \
+    mkdir -p /tmp/cuda_stubs && \
+    ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /tmp/cuda_stubs/libcuda.so.1 && \
+    cmake -S /opt/llama.cpp -B /opt/llama.cpp/build -G Ninja \
+      -DGGML_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES=120 \
+      -DLLAMA_CURL=OFF \
+      -DLLAMA_BUILD_TESTS=OFF \
+      -DLLAMA_BUILD_EXAMPLES=OFF \
+      -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/tmp/cuda_stubs" && \
+    cmake --build /opt/llama.cpp/build --target llama-server llama-cli -j"$(nproc)" && \
+    rm -rf /tmp/cuda_stubs && \
+    ln -sf /opt/llama.cpp/build/bin/llama-server /usr/local/bin/llama-server && \
+    ln -sf /opt/llama.cpp/build/bin/llama-cli /usr/local/bin/llama-cli
+
+# Clone CosyVoice repository (runtime uses fp16 PyTorch cu128)
+RUN http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}" git clone --depth 1 --recursive https://github.com/FunAudioLLM/CosyVoice.git /opt/CosyVoice
+
+# Modular Venv: PyTorch cu128 + SenseVoiceSmall + CosyVoice2 + Brain Server
+RUN python3 -m venv /opt/venvs/modular && \
+    /opt/venvs/modular/bin/pip install --no-cache-dir --upgrade pip && \
+    http_proxy="${HTTP_PROXY}" https_proxy="${HTTPS_PROXY}" /opt/venvs/modular/bin/pip install --no-cache-dir torch torchaudio torchcodec --index-url https://download.pytorch.org/whl/cu128 && \
+    /opt/venvs/modular/bin/pip install --no-cache-dir \
+      -r /tmp/brain_reqs.txt \
+      "numpy==1.26.4" "transformers==4.51.3" \
+      funasr modelscope huggingface_hub \
+      "conformer==0.3.2" "diffusers==0.29.0" "hydra-core==1.3.2" "HyperPyYAML==1.2.3" \
+      "inflect==7.3.1" "librosa==0.10.2" "lightning==2.2.4" "omegaconf==2.3.0" \
+      onnxruntime-gpu openai-whisper "protobuf==4.25.5" pyworld soundfile \
+      "x-transformers==2.11.24" "wetext==0.0.4" rich Pillow gdown matplotlib "wget==3.2" pyarrow networkx
+
+RUN chown -R ${USER_UID}:${USER_GID} /opt/llama.cpp /opt/CosyVoice /opt/venvs
+
+USER ${USER_NAME}
+WORKDIR /home/swf/ROBOT/g1_tour_guide

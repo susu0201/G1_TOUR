@@ -402,6 +402,85 @@ class G1TourBridgeNode(Node):
                     self._target_room_id = room_id or "1801"
                     self._current_poi_id = poi_id
                 ok, msg = self._send_single_nav2_goal(target["x"], target["y"], target["yaw"], target["label"])
+        elif cmd == "move_relative":
+            try:
+                p = json.loads(poi_id or "{}")
+                dx = max(-2.0, min(2.0, float(p.get("dx_m", 0.0))))
+                dy = max(-1.0, min(1.0, float(p.get("dy_m", 0.0))))
+                with self._lock:
+                    cx, cy, cyaw = self._pose["x"], self._pose["y"], self._pose["yaw"]
+                    self._waypoints.clear()
+                    self._wp_stop_flag = True
+                gx = cx + dx * math.cos(cyaw) - dy * math.sin(cyaw)
+                gy = cy + dx * math.sin(cyaw) + dy * math.cos(cyaw)
+                ok, msg = self._send_single_nav2_goal(gx, gy, cyaw, f"相对移动({dx:+.2f}m,{dy:+.2f}m)")
+                if not ok:
+                    reason = "nav2_unavailable"
+            except Exception as exc:
+                ok, msg, reason = False, f"无效 move_relative 参数: {exc}", "invalid_args"
+        elif cmd == "turn_body":
+            try:
+                p = json.loads(poi_id or "{}")
+                deg = max(-180.0, min(180.0, float(p.get("angle_deg", 0.0))))
+                with self._lock:
+                    cx, cy, cyaw = self._pose["x"], self._pose["y"], self._pose["yaw"]
+                    self._waypoints.clear()
+                    self._wp_stop_flag = True
+                tyaw = math.atan2(math.sin(cyaw + math.radians(deg)), math.cos(cyaw + math.radians(deg)))
+                ok, msg = self._send_single_nav2_goal(cx, cy, tyaw, f"原地转向({deg:+.0f}°)")
+                if not ok:
+                    reason = "nav2_unavailable"
+            except Exception as exc:
+                ok, msg, reason = False, f"无效 turn_body 参数: {exc}", "invalid_args"
+        elif cmd in ("start_tour", "next_stop", "next_poi"):
+            scene_path = self.repo_root / "config" / "scenes" / "floor_18f" / "scene.yaml"
+            stops: List[Dict[str, Any]] = []
+            if scene_path.is_file():
+                try:
+                    sc = yaml.safe_load(scene_path.read_text(encoding="utf-8")) or {}
+                    devs = sc.get("devices") or {}
+                    for pid, d in devs.items():
+                        if isinstance(d.get("pose"), dict):
+                            stops.append({
+                                "poi_id": pid,
+                                "room_id": str(d.get("room_id") or ""),
+                                "x": float(d["pose"]["x"]),
+                                "y": float(d["pose"]["y"]),
+                                "yaw": float(d["pose"].get("yaw", 0.0)),
+                                "label": str(d.get("name") or pid),
+                            })
+                except Exception:
+                    stops = []
+            if not stops:
+                ok, msg, reason = False, "场景配置中无可用导览点位", "no_tour_stops"
+            elif cmd == "start_tour":
+                with self._lock:
+                    self._waypoints = list(stops)
+                    self._wp_index = 0
+                    self._wp_stop_flag = False
+                st0 = stops[0]
+                ok, msg = self._send_single_nav2_goal(st0["x"], st0["y"], st0["yaw"], f"导览#1 {st0['label']}")
+            else:
+                with self._lock:
+                    cur_pid = self._current_poi_id
+                idx = 0
+                for i, s in enumerate(stops):
+                    if s["poi_id"] == cur_pid:
+                        idx = (i + 1) % len(stops)
+                        break
+                st_next = stops[idx]
+                with self._lock:
+                    self._current_poi_id = st_next["poi_id"]
+                    self._target_room_id = st_next["room_id"]
+                ok, msg = self._send_single_nav2_goal(st_next["x"], st_next["y"], st_next["yaw"], f"下一站 {st_next['label']}")
+        elif cmd == "play_gesture":
+            gid = poi_id or "wave_welcome"
+            with self._lock:
+                en_g = self._enable_gestures
+            if not en_g:
+                msg = f"手势已锁定（已记录动作 {gid}，解锁手势并连 PC2 G1ArmActionClient 后生效）"
+            else:
+                msg = f"已记录 G1 手势 {gid}（待明天接入 PC2 G1ArmActionClient api_id=7106）"
         elif cmd == "set_audience_level":
             with self._lock:
                 self._audience_level = str(request.audience_level or "standard")
