@@ -1,0 +1,18 @@
+# Pre-cached offline fallback audio manifest (generic system prompts only;
+# scene/device-specific narrations are bound dynamically from verified KB资料).
+items:
+  welcome_greeting:
+    file: welcome_greeting.wav
+    text: "您好，欢迎来到智能机器人科研实验室，我是导览员智元灵犀 X2，接下来由我带您参观。"
+  door_request_open:
+    file: door_request_open.wav
+    text: "前方房间门暂时关闭，麻烦各位老师或同学帮忙开一下门，谢谢。"
+  crowd_request_yield:
+    file: crowd_request_yield.wav
+    text: "不好意思借过一下，请大家注意脚下安全，感谢让行。"
+  brain_offline_notice:
+    file: brain_offline_notice.wav
+    text: "当前局域网大模型连接暂时波动，我已切换为本地离线讲解模式，继续为您导览。"
+  return_standby_notice:
+    file: return_standby_notice.wav
+    text: "本次导览讲解已告一段落，我现在返回大厅待机位，感谢大家的聆听。"

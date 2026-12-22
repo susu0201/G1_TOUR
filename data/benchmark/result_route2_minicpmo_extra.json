@@ -1,0 +1,69 @@
+{
+  "turn_native_audio_probe": [
+    {
+      "status": 200,
+      "text_ttft_ms": 638.02,
+      "first_audio_ms": 785.42,
+      "total_ms": 1841.3,
+      "wav_bytes": 40364,
+      "wav_duration_s": 0.84,
+      "reply": "1803灵巧手平台是德国一家专注于工业机器人和自动化解决方案的公司，致力于为客户提供高效、灵活的自动化产品和服务。",
+      "id": "audio_out_1803"
+    },
+    {
+      "status": 200,
+      "text_ttft_ms": 370.38,
+      "first_audio_ms": 512.22,
+      "total_ms": 869.84,
+      "wav_bytes": 40364,
+      "wav_duration_s": 0.84,
+      "reply": "好的，我这就带您去1808房间。请跟我来。",
+      "id": "audio_out_nav1808"
+    }
+  ],
+  "turn_input_audio_probe": {
+    "status": 200,
+    "text_ttft_ms": 1305.17,
+    "first_audio_ms": 1452.51,
+    "total_ms": 3786.79,
+    "wav_bytes": 40364,
+    "wav_duration_s": 0.84,
+    "reply": "E1803灵巧手平台是一种用于工业自动化和机器人领域的灵巧手系统，通常具备高精度、多自由度和灵活的抓取能力，适用于装配、搬运、检测等复杂操作任务。具体型号和功能可能因厂商而异，常见于智能制造和协作机器人场景。",
+    "id": "input_audio_ask_1803"
+  },
+  "duplex_ws_probe": {
+    "ws_url": "ws://127.0.0.1:8111/v1/realtime?duplex=1&model=openbmb%2FMiniCPM-o-4_5&autostart=0",
+    "vram_before_mib": 37763,
+    "vram_peak_mib": 38351,
+    "session_created_ms": 38.45,
+    "first_text_ms": 1436.86,
+    "first_audio_ms": 1413.1,
+    "total_turn_ms": 8350.81,
+    "audio_chunks": 8,
+    "audio_bytes": 368640,
+    "text_reply": "1803灵巧手实验台集成了光学视触觉传感指尖，可防止夹碎易碎物品。",
+    "events_sample": [
+      "session.created",
+      "session.updated",
+      "input_audio_buffer.speech_started",
+      "input_audio_buffer.speech_stopped",
+      "conversation.item.added",
+      "conversation.item.created",
+      "input_audio_buffer.committed",
+      "conversation.item.done",
+      "response.listen",
+      "response.created",
+      "conversation.item.added",
+      "conversation.item.created",
+      "response.output_item.added",
+      "response.content_part.added",
+      "response.speak",
+      "response.output_audio.delta",
+      "response.output_audio_transcript.delta",
+      "response.output_audio.delta",
+      "response.output_audio_transcript.delta",
+      "response.output_audio.delta"
+    ],
+    "error": null
+  }
+}

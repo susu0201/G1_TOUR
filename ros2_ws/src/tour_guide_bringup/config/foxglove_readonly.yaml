@@ -1,0 +1,26 @@
+# Strictly read-only Foxglove Bridge workstation configuration for offline bag/MCAP & telemetry inspection.
+# SAFETY: capabilities=[], service_whitelist=[], param_whitelist=[] disable remote publishing & service calls.
+foxglove_bridge:
+  ros__parameters:
+    port: 8765
+    address: "127.0.0.1"
+    tls: false
+    send_buffer_limit: 10000000
+    use_compression: true
+    capabilities: []
+    client_topic_whitelist: []
+    service_whitelist: []
+    param_whitelist: []
+    topic_whitelist:
+      - "^/tf$"
+      - "^/tf_static$"
+      - "^/cloud_registered$"
+      - "^/Odometry$"
+      - "^/slam/localized_odom$"
+      - "^/slam/reloc_status$"
+      - "^/x2/safety_obstacles_cloud$"
+      - "^/local_costmap/costmap$"
+      - "^/global_costmap/costmap$"
+      - "^/plan$"
+      - "^/x2/nav2_safety_bridge_status$"
+      - "^/x2/hal_telemetry$"

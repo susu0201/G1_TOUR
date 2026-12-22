@@ -1,0 +1,11 @@
+string state
+string current_room_id
+string target_room_id
+string current_poi_id
+string audience_level
+string interrupt_mode
+string brain_link_state
+float64 brain_rtt_ms
+string active_backend
+bool muted
+string detail_message

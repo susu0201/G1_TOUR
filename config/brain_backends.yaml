@@ -1,0 +1,146 @@
+# OmniBrainAdapter backend configuration (YAML hot-switchable)
+active_backend: local_omni
+fallback_backend: offline_fallback
+
+web_tools:
+  enable_web_search: true
+  default_city: "珠海"
+  weather_timeout_s: 2.5
+  search_timeout_s: 3.0
+
+backends:
+  local_omni:
+    description: "LAN private deployment on RTX 5090 D v2 24GB (zero data egress)"
+    active_profile: modular_bonsai_27b_nothink
+    allow_mock_when_unloaded: true
+    profiles:
+      modular_bonsai_27b_medium:
+        description: "Route 1A: Local ASR (SenseVoiceSmall default) + Ternary-Bonsai-2.5-27B (Q2_0 + mmproj, medium thinking) + CosyVoice2"
+        model_id: prism-ml/Ternary-Bonsai-2.5-27B-GGUF
+        quant: Q2_0
+        mmproj_quant: Q8_0
+        runtime: llama_cpp_openai
+        endpoint_url: http://127.0.0.1:8110/v1
+        speech_url: http://127.0.0.1:8115
+        thinking_mode: medium
+        reasoning_effort: medium
+        enable_thinking: true
+        min_p: 0.0
+        temperature: 1.0
+        top_p: 0.95
+        max_tokens: 2048
+        approx_disk_gb: 8.30
+        vram_budget_gb: 18.0
+        ttft_target_ms: 1500
+        full_duplex: false
+        capabilities:
+          vision: true
+          tool_calling: true
+          reasoning: true
+          max_context_tokens: 8192
+          installed_by_default: true
+      modular_bonsai_27b_nothink:
+        description: "Route 1B (default active): Local ASR (SenseVoiceSmall default) + Ternary-Bonsai-2.5-27B (Q2_0 + mmproj, thinking disabled) + CosyVoice2"
+        model_id: prism-ml/Ternary-Bonsai-2.5-27B-GGUF
+        quant: Q2_0
+        mmproj_quant: Q8_0
+        runtime: llama_cpp_openai
+        endpoint_url: http://127.0.0.1:8110/v1
+        speech_url: http://127.0.0.1:8115
+        thinking_mode: nothink
+        enable_thinking: false
+        reasoning_budget: 0
+        min_p: 0.0
+        temperature: 0.7
+        top_p: 0.9
+        max_tokens: 512
+        approx_disk_gb: 8.30
+        vram_budget_gb: 18.0
+        ttft_target_ms: 800
+        full_duplex: false
+        capabilities:
+          vision: true
+          tool_calling: true
+          reasoning: false
+          max_context_tokens: 8192
+          installed_by_default: true
+      qwen3_vl_8b_q4km:
+        description: "Optional A/B candidate (NOT downloaded): Qwen3-VL-8B-Instruct-GGUF Q4_K_M + Q8_0 mmproj via llama.cpp sm_120"
+        model_id: Qwen/Qwen3-VL-8B-Instruct-GGUF
+        quant: Q4_K_M
+        mmproj_quant: Q8_0
+        runtime: llama_cpp_openai
+        endpoint_url: http://127.0.0.1:8110/v1
+        speech_url: http://127.0.0.1:8115
+        thinking_mode: nothink
+        enable_thinking: false
+        temperature: 0.6
+        top_p: 0.9
+        max_tokens: 512
+        approx_disk_gb: 5.78
+        vram_budget_gb: 8.5
+        ttft_target_ms: 500
+        full_duplex: false
+        requires_download_authorization: true
+        hf_url: https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF
+        capabilities:
+          vision: true
+          tool_calling: true
+          reasoning: false
+          max_context_tokens: 8192
+          installed_by_default: false
+      qwen25_vl_7b_q4km:
+        description: "Optional A/B candidate (NOT downloaded): Qwen2.5-VL-7B-Instruct-GGUF Q4_K_M + Q8_0 mmproj via llama.cpp sm_120"
+        model_id: ggml-org/Qwen2.5-VL-7B-Instruct-GGUF
+        quant: Q4_K_M
+        mmproj_quant: Q8_0
+        runtime: llama_cpp_openai
+        endpoint_url: http://127.0.0.1:8110/v1
+        speech_url: http://127.0.0.1:8115
+        thinking_mode: nothink
+        enable_thinking: false
+        temperature: 0.6
+        top_p: 0.9
+        max_tokens: 512
+        approx_disk_gb: 5.53
+        vram_budget_gb: 8.0
+        ttft_target_ms: 480
+        full_duplex: false
+        requires_download_authorization: true
+        hf_url: https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF
+        capabilities:
+          vision: true
+          tool_calling: true
+          reasoning: false
+          max_context_tokens: 8192
+          installed_by_default: false
+      qwen3_14b_q4km_text_only:
+        description: "Optional A/B candidate (NOT downloaded, TEXT-ONLY — no vision encoder): Qwen3-14B-GGUF Q4_K_M"
+        model_id: Qwen/Qwen3-14B-GGUF
+        quant: Q4_K_M
+        runtime: llama_cpp_openai
+        endpoint_url: http://127.0.0.1:8110/v1
+        speech_url: http://127.0.0.1:8115
+        thinking_mode: nothink
+        enable_thinking: false
+        temperature: 0.7
+        top_p: 0.9
+        max_tokens: 512
+        approx_disk_gb: 9.0
+        vram_budget_gb: 11.5
+        ttft_target_ms: 700
+        full_duplex: false
+        requires_download_authorization: true
+        hf_url: https://huggingface.co/Qwen/Qwen3-14B-GGUF
+        capabilities:
+          vision: false
+          tool_calling: true
+          reasoning: true
+          max_context_tokens: 8192
+          installed_by_default: false
+
+  offline_fallback:
+    description: "Zero-network deterministic fallback with pre-cached audio and parsed KB"
+    audio_manifest: data/audio_cache/manifest.yaml
+    parsed_kb_path: data/knowledge_base/parsed/chunks.jsonl
+    deterministic_route: default_full_tour

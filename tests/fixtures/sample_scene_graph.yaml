@@ -1,0 +1,383 @@
+# Single-floor Lab Scene Graph (Rooms 1801 - 1814 + 12 Device POIs)
+# Coordinate convention: map frame, meters (x, y) and radians (yaw).
+floor_name: "18F_Research_Lab"
+scene_id: "floor_18f"
+description: "18F 科研实验室导览场景"
+map_source: "svg_18f"
+active_map_name: ""
+map_frame: "map"
+
+# 18F SVG floor-plan coordinate calibration (fill after SLAM mapping is complete)
+# Maps SLAM /odom (x, y, yaw) -> 18F SVG viewBox (820 x 920)
+world_to_map:
+  calibrated: false
+  origin_x: 0.0
+  origin_y: 0.0
+  scale_x: 18.0
+  scale_y: -18.0
+  rotation_deg: 0.0
+  svg_origin_x: 562.0
+  svg_origin_y: 380.0
+  view_width: 820
+  view_height: 920
+
+standby_point:
+  id: standby_point
+  name: "大厅待机充电位"
+  x: 0.0
+  y: 0.0
+  yaw: 0.0
+
+welcome_point:
+  id: welcome_point
+  name: "实验室迎宾接待点"
+  x: 1.5
+  y: 0.0
+  yaw: 0.0
+
+corridor_waypoints:
+  corridor_east_01: { x: 4.0, y: 0.0, yaw: 0.0 }
+  corridor_east_02: { x: 9.0, y: 0.0, yaw: 0.0 }
+  corridor_mid_03:  { x: 14.0, y: 0.0, yaw: 0.0 }
+  corridor_mid_04:  { x: 19.0, y: 0.0, yaw: 0.0 }
+  corridor_west_05: { x: 24.0, y: 0.0, yaw: 0.0 }
+  corridor_west_06: { x: 29.0, y: 0.0, yaw: 0.0 }
+  corridor_west_07: { x: 34.0, y: 0.0, yaw: 0.0 }
+
+rooms:
+  "1801":
+    name: "具身智能迎宾与总览展厅"
+    zone: "east_wing"
+    corridor_waypoint: "corridor_east_01"
+    door_waypoint: { x: 4.0, y: 1.4, yaw: 1.57 }
+    entry_anchor: { x: 4.0, y: 3.0, yaw: 1.57 }
+    door_check_required: true
+    summary: "实验室入口展区，介绍灵犀 X2 平台与整体科研方向。"
+  "1802":
+    name: "人形机器人运动控制实验室"
+    zone: "east_wing"
+    corridor_waypoint: "corridor_east_01"
+    door_waypoint: { x: 4.0, y: -1.4, yaw: -1.57 }
+    entry_anchor: { x: 4.0, y: -3.2, yaw: -1.57 }
+    door_check_required: true
+    summary: "双足步态规划、全身动力学控制与力控测试区。"
+  "1803":
+    name: "灵巧操作与触觉感知室"
+    zone: "east_wing"
+    corridor_waypoint: "corridor_east_02"
+    door_waypoint: { x: 9.0, y: 1.4, yaw: 1.57 }
+    entry_anchor: { x: 9.0, y: 3.0, yaw: 1.57 }
+    door_check_required: true
+    summary: "高自由度灵巧手、视触觉传感器与柔性抓取实验台。"
+  "1804":
+    name: "多模态视觉与 SLAM 建图室"
+    zone: "east_wing"
+    corridor_waypoint: "corridor_east_02"
+    door_waypoint: { x: 9.0, y: -1.4, yaw: -1.57 }
+    entry_anchor: { x: 9.0, y: -3.0, yaw: -1.57 }
+    door_check_required: true
+    summary: "激光雷达、RGB-D 与三维重定位标定测试区。"
+  "1805":
+    name: "工业协作与双臂装配单元"
+    zone: "mid_wing"
+    corridor_waypoint: "corridor_mid_03"
+    door_waypoint: { x: 14.0, y: 1.4, yaw: 1.57 }
+    entry_anchor: { x: 14.0, y: 3.2, yaw: 1.57 }
+    door_check_required: true
+    summary: "面向精密插接与线缆装配的双臂协作机器人工作站。"
+  "1806":
+    name: "大模型推理与算力机房前区"
+    zone: "mid_wing"
+    corridor_waypoint: "corridor_mid_03"
+    door_waypoint: { x: 14.0, y: -1.4, yaw: -1.57 }
+    entry_anchor: { x: 14.0, y: -2.8, yaw: -1.57 }
+    door_check_required: true
+    summary: "本地多模态大模型服务器集群与低延迟推理验证区。"
+  "1807":
+    name: "动捕与遥操作数采室"
+    zone: "mid_wing"
+    corridor_waypoint: "corridor_mid_04"
+    door_waypoint: { x: 19.0, y: 1.4, yaw: 1.57 }
+    entry_anchor: { x: 19.0, y: 3.4, yaw: 1.57 }
+    door_check_required: true
+    summary: "光学动作捕捉与全身遥操作模仿学习数据采集场地。"
+  "1808":
+    name: "特种移动底盘与越野测试间"
+    zone: "mid_wing"
+    corridor_waypoint: "corridor_mid_04"
+    door_waypoint: { x: 19.0, y: -1.4, yaw: -1.57 }
+    entry_anchor: { x: 19.0, y: -3.2, yaw: -1.57 }
+    door_check_required: true
+    summary: "全向底盘与复杂地形越障测试区。"
+  "1809":
+    name: "声学阵列与远场语音交互室"
+    zone: "west_wing"
+    corridor_waypoint: "corridor_west_05"
+    door_waypoint: { x: 24.0, y: 1.4, yaw: 1.57 }
+    entry_anchor: { x: 24.0, y: 2.8, yaw: 1.57 }
+    door_check_required: true
+    summary: "麦克风阵列波束成形与抗噪回声消除评测间。"
+  "1810":
+    name: "智能传感与电子装配工坊"
+    zone: "west_wing"
+    corridor_waypoint: "corridor_west_05"
+    door_waypoint: { x: 24.0, y: -1.4, yaw: -1.57 }
+    entry_anchor: { x: 24.0, y: -2.9, yaw: -1.57 }
+    door_check_required: true
+    summary: "传感器标定板、嵌入式边缘计算节点与电路调试平台。"
+  "1811":
+    name: "仿真数字孪生与 RL 训练室"
+    zone: "west_wing"
+    corridor_waypoint: "corridor_west_06"
+    door_waypoint: { x: 29.0, y: 1.4, yaw: 1.57 }
+    entry_anchor: { x: 29.0, y: 3.0, yaw: 1.57 }
+    door_check_required: true
+    summary: "Isaac Sim / MuJoCo 高并发强化学习策略训练展示区。"
+  "1812":
+    name: "医疗康复外骨骼测试室"
+    zone: "west_wing"
+    corridor_waypoint: "corridor_west_06"
+    door_waypoint: { x: 29.0, y: -1.4, yaw: -1.57 }
+    entry_anchor: { x: 29.0, y: -3.0, yaw: -1.57 }
+    door_check_required: true
+    summary: "柔性外骨骼助行与人机协同安全力矩验证平台。"
+  "1813":
+    name: "无人机与空地协同实验间"
+    zone: "west_wing"
+    corridor_waypoint: "corridor_west_07"
+    door_waypoint: { x: 34.0, y: 1.4, yaw: 1.57 }
+    entry_anchor: { x: 34.0, y: 3.2, yaw: 1.57 }
+    door_check_required: true
+    summary: "空地异构机器人协同巡检与停机坪对接测试区。"
+  "1814":
+    name: "综合会议与学术交流研讨室"
+    zone: "west_wing"
+    corridor_waypoint: "corridor_west_07"
+    door_waypoint: { x: 34.0, y: -1.4, yaw: -1.57 }
+    entry_anchor: { x: 34.0, y: -3.1, yaw: -1.57 }
+    door_check_required: true
+    summary: "学术报告、成果总结演示及访客答疑终点站。"
+
+devices:
+  poi_1801_sandtable:
+    name: "实验室智能沙盘与中控大屏"
+    room_id: "1801"
+    size_class: "large"
+    pose: { x: 4.8, y: 4.1, yaw: 0.78 }
+    standoff_distance_m: 1.2
+    movable: false
+    visual_align: { enabled: false, max_yaw_adjust_deg: 5.0, max_xy_adjust_m: 0.1 }
+    script_ids:
+      brief: "1801_sandtable_brief"
+      standard: "1801_sandtable_standard"
+      expert: "1801_sandtable_expert"
+    gesture_cue: "present_right_open"
+    expression_cue: "smile_welcome"
+    offline_audio_id: "offline_1801_sandtable"
+
+  poi_1802_gait_rig:
+    name: "双足人形动态步态测试台架"
+    room_id: "1802"
+    size_class: "large"
+    pose: { x: 4.5, y: -4.4, yaw: -1.20 }
+    standoff_distance_m: 1.5
+    movable: false
+    visual_align: { enabled: false, max_yaw_adjust_deg: 8.0, max_xy_adjust_m: 0.15 }
+    script_ids:
+      brief: "1802_gait_rig_brief"
+      standard: "1802_gait_rig_standard"
+      expert: "1802_gait_rig_expert"
+    gesture_cue: "point_forward_left"
+    expression_cue: "focused_explain"
+    offline_audio_id: "offline_1802_gait_rig"
+
+  poi_1803_dexterous_hand:
+    name: "视触觉灵巧手精密抓取平台"
+    room_id: "1803"
+    size_class: "small"
+    pose: { x: 9.6, y: 3.9, yaw: 1.10 }
+    standoff_distance_m: 0.9
+    movable: true
+    visual_align:
+      enabled: true
+      visual_target_label: "dexterous_hand_workbench"
+      max_yaw_adjust_deg: 22.0
+      max_xy_adjust_m: 0.45
+    script_ids:
+      brief: "1803_dexterous_brief"
+      standard: "1803_dexterous_standard"
+      expert: "1803_dexterous_expert"
+    gesture_cue: "present_both_hands"
+    expression_cue: "curious_smile"
+    offline_audio_id: "offline_1803_dexterous"
+
+  poi_1804_slam_cart:
+    name: "多传感器融合建图移动车"
+    room_id: "1804"
+    size_class: "medium"
+    pose: { x: 9.4, y: -3.8, yaw: -1.57 }
+    standoff_distance_m: 1.1
+    movable: true
+    visual_align:
+      enabled: true
+      visual_target_label: "slam_calibration_cart"
+      max_yaw_adjust_deg: 25.0
+      max_xy_adjust_m: 0.60
+    script_ids:
+      brief: "1804_slam_cart_brief"
+      standard: "1804_slam_cart_standard"
+      expert: "1804_slam_cart_expert"
+    gesture_cue: "point_right"
+    expression_cue: "focused_explain"
+    offline_audio_id: "offline_1804_slam_cart"
+
+  poi_1805_dual_arm_cell:
+    name: "双臂精密装配工业工作站"
+    room_id: "1805"
+    size_class: "large"
+    pose: { x: 14.6, y: 4.5, yaw: 1.35 }
+    standoff_distance_m: 1.4
+    movable: false
+    visual_align: { enabled: false, max_yaw_adjust_deg: 8.0, max_xy_adjust_m: 0.15 }
+    script_ids:
+      brief: "1805_dual_arm_brief"
+      standard: "1805_dual_arm_standard"
+      expert: "1805_dual_arm_expert"
+    gesture_cue: "present_right_open"
+    expression_cue: "confident"
+    offline_audio_id: "offline_1805_dual_arm"
+
+  poi_1806_gpu_rack:
+    name: "4090 多模态大模型算力节点"
+    room_id: "1806"
+    size_class: "medium"
+    pose: { x: 14.3, y: -3.6, yaw: -1.40 }
+    standoff_distance_m: 1.1
+    movable: false
+    visual_align: { enabled: false, max_yaw_adjust_deg: 5.0, max_xy_adjust_m: 0.1 }
+    script_ids:
+      brief: "1806_gpu_rack_brief"
+      standard: "1806_gpu_rack_standard"
+      expert: "1806_gpu_rack_expert"
+    gesture_cue: "point_forward_right"
+    expression_cue: "proud_blink"
+    offline_audio_id: "offline_1806_gpu_rack"
+
+  poi_1807_mocap_arena:
+    name: "光学动捕与遥操作采集场地"
+    room_id: "1807"
+    size_class: "large"
+    pose: { x: 19.5, y: 4.8, yaw: 1.57 }
+    standoff_distance_m: 1.6
+    movable: true
+    visual_align:
+      enabled: true
+      visual_target_label: "teleop_operator_station"
+      max_yaw_adjust_deg: 18.0
+      max_xy_adjust_m: 0.40
+    script_ids:
+      brief: "1807_mocap_brief"
+      standard: "1807_mocap_standard"
+      expert: "1807_mocap_expert"
+    gesture_cue: "wide_sweep_welcome"
+    expression_cue: "smile_welcome"
+    offline_audio_id: "offline_1807_mocap"
+
+  poi_1808_omni_chassis:
+    name: "全向重载特种移动底盘"
+    room_id: "1808"
+    size_class: "medium"
+    pose: { x: 19.3, y: -4.1, yaw: -1.30 }
+    standoff_distance_m: 1.2
+    movable: true
+    visual_align:
+      enabled: true
+      visual_target_label: "omni_mobile_base"
+      max_yaw_adjust_deg: 25.0
+      max_xy_adjust_m: 0.55
+    script_ids:
+      brief: "1808_chassis_brief"
+      standard: "1808_chassis_standard"
+      expert: "1808_chassis_expert"
+    gesture_cue: "point_down_right"
+    expression_cue: "focused_explain"
+    offline_audio_id: "offline_1808_chassis"
+
+  poi_1809_mic_array:
+    name: "环形声学阵列与降噪测试台"
+    room_id: "1809"
+    size_class: "small"
+    pose: { x: 24.4, y: 3.6, yaw: 1.45 }
+    standoff_distance_m: 0.9
+    movable: true
+    visual_align:
+      enabled: true
+      visual_target_label: "acoustic_test_rig"
+      max_yaw_adjust_deg: 20.0
+      max_xy_adjust_m: 0.35
+    script_ids:
+      brief: "1809_mic_brief"
+      standard: "1809_mic_standard"
+      expert: "1809_mic_expert"
+    gesture_cue: "hand_near_ear_listen"
+    expression_cue: "attentive_listen"
+    offline_audio_id: "offline_1809_mic"
+
+  poi_1811_digital_twin:
+    name: "数字孪生仿真与策略训练墙"
+    room_id: "1811"
+    size_class: "large"
+    pose: { x: 29.4, y: 4.0, yaw: 1.57 }
+    standoff_distance_m: 1.3
+    movable: false
+    visual_align: { enabled: false, max_yaw_adjust_deg: 6.0, max_xy_adjust_m: 0.1 }
+    script_ids:
+      brief: "1811_twin_brief"
+      standard: "1811_twin_standard"
+      expert: "1811_twin_expert"
+    gesture_cue: "present_right_open"
+    expression_cue: "confident"
+    offline_audio_id: "offline_1811_twin"
+
+  poi_1812_exoskeleton:
+    name: "柔性医疗康复外骨骼样机"
+    room_id: "1812"
+    size_class: "medium"
+    pose: { x: 29.3, y: -3.9, yaw: -1.50 }
+    standoff_distance_m: 1.1
+    movable: true
+    visual_align:
+      enabled: true
+      visual_target_label: "rehab_exoskeleton_stand"
+      max_yaw_adjust_deg: 20.0
+      max_xy_adjust_m: 0.40
+    script_ids:
+      brief: "1812_exo_brief"
+      standard: "1812_exo_standard"
+      expert: "1812_exo_expert"
+    gesture_cue: "present_both_hands"
+    expression_cue: "warm_smile"
+    offline_audio_id: "offline_1812_exo"
+
+  poi_1813_air_ground_dock:
+    name: "空地协同无人机自动停机坪"
+    room_id: "1813"
+    size_class: "medium"
+    pose: { x: 34.4, y: 4.2, yaw: 1.25 }
+    standoff_distance_m: 1.4
+    movable: true
+    visual_align:
+      enabled: true
+      visual_target_label: "uav_landing_pad"
+      max_yaw_adjust_deg: 20.0
+      max_xy_adjust_m: 0.50
+    script_ids:
+      brief: "1813_uav_brief"
+      standard: "1813_uav_standard"
+      expert: "1813_uav_expert"
+    gesture_cue: "point_up_right"
+    expression_cue: "curious_smile"
+    offline_audio_id: "offline_1813_uav"
+
+routes: {}
+custom_routes: []

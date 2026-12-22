@@ -1,0 +1,88 @@
+services:
+  agibot_x2_tour_guide_humble:
+    image: ${ROS_IMAGE:-agibot_x2_tour_guide:humble-dev}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.ros
+    container_name: agibot_x2_tour_guide_humble
+    network_mode: host
+    shm_size: "4gb"
+    working_dir: /home/zzh/workspace/agibot_x2_tour_guide
+    stdin_open: true
+    tty: true
+    command: ["/bin/bash"]
+    volumes:
+      - /home/zzh/workspace/agibot_x2_tour_guide:/home/zzh/workspace/agibot_x2_tour_guide
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    environment:
+      - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      - CYCLONEDDS_URI=file:///home/zzh/workspace/agibot_x2_tour_guide/config/${CYCLONEDDS_CONFIG:-cyclonedds.xml}
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-20}
+      - DISPLAY=${DISPLAY:-:0}
+      - QT_X11_NO_MITSHM=1
+      - BRAIN_SERVER_URL=http://127.0.0.1:${BRAIN_PORT:-8100}
+      - VISION_DETECTOR_URL=http://127.0.0.1:${VISION_DETECTOR_PORT:-8120}
+      - CONSOLE_PORT=${CONSOLE_PORT:-8090}
+      - GATEWAY_PORT=${GATEWAY_PORT:-8090}
+      - WORKSTATION_IP=${WORKSTATION_IP:-192.168.1.105}
+      - X2_AUDIO_WORKSTATION_IP=${X2_AUDIO_WORKSTATION_IP:-192.168.1.105}
+      - AGIBOT_PROJECT_ROOT=/home/zzh/workspace/agibot_x2_tour_guide
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - NO_PROXY=localhost,127.0.0.1,::1,192.168.1.0/24,10.0.1.0/24
+      # Optional: uncomment if the container needs outbound proxy via host mihomo
+      # - HTTP_PROXY=http://127.0.0.1:17897
+      # - HTTPS_PROXY=http://127.0.0.1:17897
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  tour_guide_brain:
+    image: ${BRAIN_IMAGE:-agibot_x2_tour_guide:brain-gpu}
+    build:
+      context: .
+      dockerfile: docker/${BRAIN_DOCKERFILE:-Dockerfile.brain.gpu}
+      network: host
+      args:
+        BASE_IMAGE: ${BRAIN_BASE_IMAGE:-docker.m.daocloud.io/nvidia/cuda:12.8.1-devel-ubuntu22.04}
+    container_name: tour_guide_brain
+    network_mode: host
+    shm_size: "16gb"
+    working_dir: /home/zzh/workspace/agibot_x2_tour_guide
+    stdin_open: true
+    tty: true
+    command: ["/bin/bash"]
+    volumes:
+      - /home/zzh/workspace/agibot_x2_tour_guide:/home/zzh/workspace/agibot_x2_tour_guide
+    environment:
+      - BRAIN_HOST=0.0.0.0
+      - BRAIN_PORT=${BRAIN_PORT:-8100}
+      - BRAIN_BACKEND=${BRAIN_BACKEND:-local_omni}
+      - MODELS_DIR=/home/zzh/workspace/agibot_x2_tour_guide/models
+      - AGIBOT_PROJECT_ROOT=/home/zzh/workspace/agibot_x2_tour_guide
+      - HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}
+      - HF_HOME=/home/zzh/workspace/agibot_x2_tour_guide/models/hf_cache
+      - HUGGINGFACE_HUB_CACHE=/home/zzh/workspace/agibot_x2_tour_guide/models/hf_cache/hub
+      - MODELSCOPE_CACHE=/home/zzh/workspace/agibot_x2_tour_guide/models/modelscope_cache
+      - LLAMA_SERVER_URL=http://127.0.0.1:8110/v1
+      - ASR_ENGINE=${ASR_ENGINE:-sensevoice}
+      - SPEECH_SERVER_URL=http://127.0.0.1:8115
+      - VISION_DETECTOR_URL=http://127.0.0.1:${VISION_DETECTOR_PORT:-8120}
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+      - TZ=Asia/Shanghai
+      - NO_PROXY=localhost,127.0.0.1,::1,192.168.1.0/24,10.0.1.0/24
+      # Optional: uncomment when pulling models/packages through host mihomo
+      # - HTTP_PROXY=http://127.0.0.1:17897
+      # - HTTPS_PROXY=http://127.0.0.1:17897
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

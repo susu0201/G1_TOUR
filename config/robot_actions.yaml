@@ -1,0 +1,418 @@
+# Single Source of Truth for AgiBot Lingxi X2 Ultra Gestures & Facial Expressions
+# Consumed by: agibot_x2_hal (gesture_catalog.py), brain_server (action_tags.py, schemas.py, local_omni.py), web_console
+#
+# Verified 1:1 against robot lx2501_3_t2d5 soc0/mc.log AnimationPlayer history:
+#   LEFT_HAND = 1 (1001..1013 left variants)
+#   RIGHT_HAND = 2 (1001..1013 right variants)
+#   BOTH_HANDS = 3 (1008 SM_hit_clap, 1005/1007 full versions)
+#   MULTI_BODY (LEFT | RIGHT | WAIST) = 11 (2003, 3001/3004/3007/3011/3017/3018/3024/3027/3028/3029/3038)
+#   SPEAK_RANDOM = 6001 with area = 21..48 -> RM_speak21.csv .. RM_speak48.csv
+
+default_emoji_priority: 80
+
+speaking_accompaniment:
+  - speak
+  - speak
+  - speak
+  - nod
+  - gentle_yield
+
+gesture_fallback_areas:
+  11: [3, 2, 1, 8]
+  8: [11, 3, 2]
+  3: [2, 1, 11]
+  2: [3, 1, 11]
+  1: [2, 3, 11]
+
+gestures:
+  # --- Greeting & Tour Guiding (Verified on lx2501_3_t2d5) ---
+  - id: wave_welcome
+    label: 欢迎挥手
+    category: 迎宾
+    area: 2
+    motion: 1002
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [wave, wave_hand, welcome, hello, hi, bye, goodbye, greet, turn_wave]
+    cn_phrases: [挥手, 挥挥手, 招手, 打招呼, 欢迎, 换迎, 拜拜, 再见, 转身挥手]
+
+  - id: raise_hand
+    label: 举手招呼
+    category: 迎宾
+    area: 2
+    motion: 1001
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+    cn_phrases: [举手, 抬手, 举右手, 抬右手]
+
+  - id: shake_hand
+    label: 伸手握手
+    category: 礼仪
+    area: 2
+    motion: 1003
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [handshake, shake_hands]
+    cn_phrases: [握手, 握个手, 握握手]
+
+  - id: flying_kiss
+    label: 飞吻互动
+    category: 互动
+    area: 2
+    motion: 1004
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [kiss, blow_kiss, blowkiss]
+    cn_phrases: [飞吻, 亲一个, 低空飞吻]
+
+  - id: like
+    label: 点赞手势
+    category: 互动
+    area: 2
+    motion: 1005
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [thumbs_up, thumb_up, good]
+    cn_phrases: [点赞, 点个赞, 竖大拇指, 大拇指, 真棒]
+
+  - id: ye
+    label: 比耶手势
+    category: 互动
+    area: 2
+    motion: 1006
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [peace, peace_sign, v_sign, victory, scissors, photo_pose, pose, photo, photoposture, photo_triple, triple_pose]
+    cn_phrases: [比耶, 比个耶, 比个野, 剪刀手, v字, 拍照, 摆个pose, 摆pose, 摆造型, 摆姿势]
+
+  - id: heart
+    label: 比心互动
+    category: 互动
+    area: 2
+    motion: 1007
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [sweetheart, sweatheart, love, heart_above_head]
+    cn_phrases: [比心, 比个心, 爱心, 头顶比心]
+
+  - id: high_five
+    label: 拍手击掌
+    category: 互动
+    area: 3
+    motion: 1008
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [highfive, hitclap, hit_clap]
+    cn_phrases: [击掌, 拍掌, 拍个掌]
+
+  - id: fist_bump
+    label: 友好碰拳
+    category: 互动
+    area: 2
+    motion: 1009
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [fistbump, clipfist, bump_fist]
+    cn_phrases: [碰拳, 碰个拳, 撞拳]
+
+  - id: salute
+    label: 敬礼致敬
+    category: 礼仪
+    area: 2
+    motion: 1013
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+    cn_phrases: [敬礼, 行礼]
+
+  - id: dance_1
+    label: 活力舞蹈
+    category: 表演
+    area: 11
+    motion: 2003
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [dance, bass_dance, bassdance1, dance_2, bassdance2]
+    cn_phrases: [跳舞, 跳个舞, 跳段舞, 巴斯舞]
+
+  - id: bow_farewell
+    label: 鞠躬告别
+    category: 礼仪
+    area: 11
+    motion: 3001
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [bow, interaction_bow]
+    cn_phrases: [鞠躬, 弯腰, 致谢]
+
+  - id: gentle_yield
+    label: 轻挥让行
+    category: 礼仪
+    area: 11
+    motion: 3007
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [light_wave, polite_request_open, yield, chest_wave, gentle_yield_left, chest_wave_left]
+    cn_phrases: [轻轻挥手, 轻挥, 让行, 胸前挥手, 胸前招手]
+
+  - id: cheer
+    label: 双臂欢呼
+    category: 互动
+    area: 11
+    motion: 3011
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [hug, embrace]
+    cn_phrases: [欢呼, 加油, 举双手]
+
+  - id: clap
+    label: 双手鼓掌
+    category: 互动
+    area: 11
+    motion: 3017
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [applause, applaud, clap_hand, clap_hands]
+    cn_phrases: [鼓掌, 拍手, 拍拍手, 喝彩]
+
+  - id: sympathy
+    label: 关切安慰
+    category: 互动
+    area: 11
+    motion: 3018
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [comfort, console, hug_comfort]
+    cn_phrases: [安慰, 抱抱, 安抚, 鼓励]
+
+  - id: scratch_head
+    label: 害羞挠头
+    category: 互动
+    area: 11
+    motion: 3024
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [scratchhead, shy]
+    cn_phrases: [挠头, 挠挠头, 害羞, 不好意思]
+
+  - id: zuoyi
+    label: 作揖拜年
+    category: 礼仪
+    area: 11
+    motion: 3027
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [cup_hands, bai_nian, gongshou]
+    cn_phrases: [作揖, 抱拳, 拜年, 拱手]
+
+  - id: nod
+    label: 点头致意
+    category: 头部
+    area: 11
+    motion: 3028
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [point_head, "yes", agree, nod_head]
+    cn_phrases: [点头, 点点头]
+
+  - id: shake_head
+    label: 摇头示意
+    category: 头部
+    area: 11
+    motion: 3038
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: ["no", disagree, hand_x, cross_arms, reject, no_gesture]
+    cn_phrases: [摇头, 摇摇头]
+
+  - id: shake_head_once
+    label: 单次摇头
+    category: 头部
+    area: 11
+    motion: 3029
+    verified: true
+    in_preset_ui: false
+    in_tool_enum: false
+    in_prompt_cues: false
+    aliases: []
+    cn_phrases: []
+
+  # --- Speaking & Guide Accompaniment (Official Random RM_speak21..48: motion=6001, area=21..48) ---
+  - id: present_right_open
+    label: 讲解引导手势
+    category: 讲解
+    area: 21
+    motion: 6001
+    verified: true
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [point, guide, introduce]
+    cn_phrases: [介绍, 讲解手势, 展厅讲解, 请看这边, 引导手势]
+
+  - id: explain_gesture
+    label: 展厅讲解手势
+    category: 讲解
+    area: 22
+    motion: 6001
+    verified: true
+    in_preset_ui: false
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+    cn_phrases: []
+
+  - id: speak
+    label: 说话伴随手势
+    category: 讲解
+    area: 21
+    motion: 6001
+    verified: true
+    in_preset_ui: false
+    in_tool_enum: false
+    in_prompt_cues: false
+    aliases: [talking, speak_left]
+    cn_phrases: []
+
+expressions:
+  - id: happy
+    label: 开心微笑
+    category: 积极
+    emoji_id: 90
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [smile, smile_welcome, polite_smile]
+  - id: warm_smile
+    label: 亲切迎宾笑
+    category: 迎宾
+    emoji_id: 90
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+  - id: excited
+    label: 兴奋愉悦
+    category: 积极
+    emoji_id: 100
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [happyplus1]
+  - id: happyplus2
+    label: 超级开心
+    category: 积极
+    emoji_id: 101
+    in_tool_enum: true
+    in_prompt_cues: false
+    aliases: []
+  - id: cute
+    label: 可爱软萌
+    category: 互动
+    emoji_id: 30
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+  - id: actcute
+    label: 卖萌撒娇
+    category: 互动
+    emoji_id: 150
+    in_tool_enum: true
+    in_prompt_cues: false
+    aliases: []
+  - id: adore
+    label: 崇拜星星眼
+    category: 互动
+    emoji_id: 200
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+  - id: thinking
+    label: 思考中
+    category: 导览
+    emoji_id: 170
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+  - id: confuse
+    label: 疑惑歪头
+    category: 导览
+    emoji_id: 130
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [confused]
+  - id: serious
+    label: 专注严肃
+    category: 导览
+    emoji_id: 160
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [focused]
+  - id: sympathy
+    label: 关切共情
+    category: 互动
+    emoji_id: 120
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+  - id: shock
+    label: 惊讶震惊
+    category: 互动
+    emoji_id: 140
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+  - id: sad
+    label: 难过低落
+    category: 互动
+    emoji_id: 110
+    in_preset_ui: false
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: []
+  - id: angry
+    label: 生气皱眉
+    category: 互动
+    emoji_id: 180
+    in_preset_ui: false
+    in_tool_enum: true
+    in_prompt_cues: false
+    aliases: []
+  - id: calm
+    label: 平静自然
+    category: 基础
+    emoji_id: 10
+    in_tool_enum: true
+    in_prompt_cues: true
+    aliases: [idlecalm]
+  - id: blink
+    label: 默认眨眼
+    category: 基础
+    emoji_id: 1
+    in_tool_enum: true
+    in_prompt_cues: false
+    aliases: [idle, idleblink, default, normal, reset]
+  - id: sleepy
+    label: 困倦打盹
+    category: 基础
+    emoji_id: 80
+    in_tool_enum: true
+    in_prompt_cues: false
+    aliases: [close, open, charging]

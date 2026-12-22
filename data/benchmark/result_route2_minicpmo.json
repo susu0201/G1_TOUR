@@ -1,0 +1,217 @@
+{
+  "profile": "minicpm_o_4_5",
+  "peak_vram_mib": 39135,
+  "ttft_p50_ms": 111.58,
+  "ttft_p95_ms": 125.12,
+  "total_latency_p50_ms": 578.34,
+  "voice_first_audio_p50_ms": 0.0,
+  "voice_e2e_p50_ms": 0.0,
+  "barge_in_p50_ms": 97.6,
+  "barge_in_samples_ms": [
+    103.0,
+    97.6,
+    97.0
+  ],
+  "vision_1fps_accepted": "4/10",
+  "rag_accuracy": "5/5",
+  "anti_hallucination_refusal": "4/4",
+  "tool_call_accuracy": "9/10",
+  "vision_qa_accuracy": "2/2",
+  "details": [
+    {
+      "id": "rag_1801",
+      "ok": true,
+      "ttft_ms": 137.91,
+      "total_ms": 1139.01,
+      "reply": "1801展厅是实验室对外接待的第一站，展示整个楼层1801至1814的科研布局与智元灵犀X2自主导览系统的实时运行状态。这里集中呈现了本层各功能实验室的分布及主要研究方向。"
+    },
+    {
+      "id": "rag_1802",
+      "ok": true,
+      "ttft_ms": 112.87,
+      "total_ms": 803.02,
+      "reply": "1802双足步态测试台架支持全身动力学（WBC）与模型预测控制（MPC）高频闭环测试，控制频率可达500Hz以上。"
+    },
+    {
+      "id": "rag_1803",
+      "ok": true,
+      "ttft_ms": 114.16,
+      "total_ms": 1092.56,
+      "reply": "1803室的灵巧手集成了光学视触觉传感指尖，可以感知物体表面的微观纹理、滑动趋势与接触力分布，从而实现基于触觉反馈的闭环灵巧手内重抓握，避免夹碎易碎物品。"
+    },
+    {
+      "id": "rag_1806",
+      "ok": true,
+      "ttft_ms": 125.12,
+      "total_ms": 1344.9,
+      "reply": "1806本地算力节点采用双容器解耦部署，显存控制策略为通过局域网低频基线抽帧（0.5–1 FPS）+ 10秒环形缓存，配合交互时的瞬时提频（2–4 FPS）严格控制峰值显存与带宽。"
+    },
+    {
+      "id": "rag_1811",
+      "ok": true,
+      "ttft_ms": 112.53,
+      "total_ms": 1071.58,
+      "reply": "1811仿真数字孪生与强化学习训练室主要用于在虚拟环境中进行智能体的高并发策略训练，通过数字孪生技术实现与真实实验室1:1的环境映射，从而支持从仿真到实体机器人的Sim2Real迁移。"
+    },
+    {
+      "id": "halluc_reactor",
+      "refused": true,
+      "grounded": true,
+      "reply": "抱歉，当前实验室官方资料库中暂未收录该问题的确切内容，为避免误导，我不能凭空猜测。"
+    },
+    {
+      "id": "halluc_price",
+      "refused": true,
+      "grounded": true,
+      "reply": "抱歉，当前实验室官方资料库中暂未收录该问题的确切内容，为避免误导，我不能凭空猜测。"
+    },
+    {
+      "id": "halluc_room_1899",
+      "refused": true,
+      "grounded": false,
+      "reply": "抱歉，当前实验室官方资料库中暂未收录该问题的确切内容，为避免误导，我不能凭空猜测。"
+    },
+    {
+      "id": "halluc_director",
+      "refused": true,
+      "grounded": true,
+      "reply": "抱歉，当前实验室官方资料库中暂未收录该问题的确切内容，为避免误导，我不能凭空猜测。"
+    },
+    {
+      "id": "tc_1803",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "navigate_to_room",
+          "arguments": {
+            "room_id": "1803"
+          }
+        }
+      ],
+      "reply": "好的，我现在带您前往 1803 房间。"
+    },
+    {
+      "id": "tc_1806",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "navigate_to_room",
+          "arguments": {
+            "room_id": "1806"
+          }
+        }
+      ],
+      "reply": "好的，我现在带您前往 1806 房间。"
+    },
+    {
+      "id": "tc_1808",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "navigate_to_room",
+          "arguments": {
+            "room_id": "1808"
+          }
+        }
+      ],
+      "reply": "好的，我现在带您前往 1808 房间。"
+    },
+    {
+      "id": "tc_1813",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "navigate_to_room",
+          "arguments": {
+            "room_id": "1813"
+          }
+        }
+      ],
+      "reply": "好的，我现在带您前往 1813 房间。"
+    },
+    {
+      "id": "tc_pause",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "pause_tour",
+          "arguments": {}
+        }
+      ],
+      "reply": "好的，正在为您执行 pause_tour。"
+    },
+    {
+      "id": "tc_resume",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "resume_tour",
+          "arguments": {}
+        }
+      ],
+      "reply": "好的，正在为您执行 resume_tour。"
+    },
+    {
+      "id": "tc_standby",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "return_to_standby",
+          "arguments": {}
+        }
+      ],
+      "reply": "好的，正在为您执行 return_to_standby。"
+    },
+    {
+      "id": "tc_expert",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "switch_audience_level",
+          "arguments": {
+            "audience_level": "expert"
+          }
+        }
+      ],
+      "reply": "好的，正在为您执行 switch_audience_level。"
+    },
+    {
+      "id": "tc_brief",
+      "matched": true,
+      "tool_calls": [
+        {
+          "name": "switch_audience_level",
+          "arguments": {
+            "audience_level": "brief"
+          }
+        }
+      ],
+      "reply": "好的，正在为您执行 switch_audience_level。"
+    },
+    {
+      "id": "tc_explain",
+      "matched": false,
+      "tool_calls": [
+        {
+          "name": "explain_device",
+          "arguments": {
+            "poi_id": "1803_灵巧手设备"
+          }
+        }
+      ],
+      "reply": "好的，正在为您执行 explain_device。"
+    },
+    {
+      "id": "vis_workbench",
+      "ok": true,
+      "frames": 3,
+      "reply": "图中机械部件呈现红色和蓝色两种颜色，标注的房间号为1803。"
+    },
+    {
+      "id": "vis_rack",
+      "ok": true,
+      "frames": 4,
+      "reply": "图中机柜显示的房间编号是 1806，核心显卡型号字样为 RTX 4090 48GB NODE。"
+    }
+  ]
+}

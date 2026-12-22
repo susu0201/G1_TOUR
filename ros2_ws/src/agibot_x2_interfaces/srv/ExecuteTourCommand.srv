@@ -1,0 +1,13 @@
+string command
+string target_room_id
+string target_poi_id
+string audience_level
+string interrupt_mode
+string backend_override
+---
+bool success
+string message
+string new_state
+string status
+string reason
+uint64 task_id

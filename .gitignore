@@ -1,0 +1,57 @@
+# ROS 2 build artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Python caches
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Environment & secrets (never commit API keys or local overrides)
+.env
+.env.local
+
+# Local downloaded model weights & caches
+data/models/
+models/
+*.gguf
+.cache/
+
+# Generated knowledge base index & cached audio files
+data/knowledge_base/parsed/*.jsonl
+data/knowledge_base/parsed/index_meta.json
+data/audio_cache/*.wav
+data/audio_cache/*.mp3
+data/benchmark/audio/
+data/benchmark/images/
+
+# Logs & OS artifacts
+logs/
+*.log
+.DS_Store
+
+# Frontend build artifacts & dependencies
+node_modules/
+services/web_console/frontend/dist/
+
+# Real-robot lossless backups (never commit)
+backups/
+
+# External reference repositories (cloned locally for inspection/reuse)
+third_party/
+
+# Per-day web console dialogue history
+data/dialogue_history/
+data/maps/
+data/bags/
+config/scenes/*/maps/
+as2_maps_*.zip
+
+# Local hot overrides of the Brain system prompt & cloud LLM secrets
+config/system_prompt_config.local.yaml
+config/cloud_llm_local.yaml
+
+# Runtime 3D scene graph discovery cache
+config/scenes/*/scene_graph_3d.json

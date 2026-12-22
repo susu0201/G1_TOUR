@@ -1,0 +1,37 @@
+floor_name: 18F_Research_Lab
+scene_id: floor_18f
+description: Clean 14-room skeleton fixture (for unit tests)
+map_source: svg_18f
+active_map_name: ""
+map_frame: map
+standby_point:
+  id: standby_point
+  name: 大厅待机位
+  x: 0.0
+  y: 0.0
+  yaw: 0.0
+welcome_point:
+  id: welcome_point
+  name: 迎宾位
+  x: 0.0
+  y: 0.0
+  yaw: 0.0
+corridor_waypoints: {}
+rooms:
+  "1801": { name: "具身智能实验室", zone: "east_wing", door_waypoint: { x: 2.0, y: 0.0, yaw: 0.0 }, entry_anchor: { x: 2.5, y: 0.0, yaw: 0.0 }, summary: "" }
+  "1802": { name: "人形运动控制实验室", zone: "east_wing", door_waypoint: { x: 4.0, y: 0.0, yaw: 0.0 }, entry_anchor: { x: 4.5, y: 0.0, yaw: 0.0 }, summary: "" }
+  "1803": { name: "灵巧操作实验室", zone: "east_wing", door_waypoint: { x: 6.0, y: 0.0, yaw: 0.0 }, entry_anchor: { x: 6.5, y: 0.0, yaw: 0.0 }, summary: "" }
+  "1804": { name: "SLAM建图实验室", zone: "east_wing", door_waypoint: { x: 8.0, y: 0.0, yaw: 0.0 }, entry_anchor: { x: 8.5, y: 0.0, yaw: 0.0 }, summary: "" }
+  "1805": { name: "机器视觉实验室", zone: "east_wing", door_waypoint: { x: 10.0, y: 0.0, yaw: 0.0 }, entry_anchor: { x: 10.5, y: 0.0, yaw: 0.0 }, summary: "" }
+  "1806": { name: "算力集群实验间", zone: "north_wing", door_waypoint: { x: 10.0, y: 3.0, yaw: 1.57 }, entry_anchor: { x: 10.0, y: 3.5, yaw: 1.57 }, summary: "" }
+  "1807": { name: "多模态交互展厅", zone: "north_wing", door_waypoint: { x: 8.0, y: 3.0, yaw: 1.57 }, entry_anchor: { x: 8.0, y: 3.5, yaw: 1.57 }, summary: "" }
+  "1808": { name: "数字孪生仿真室", zone: "north_wing", door_waypoint: { x: 6.0, y: 3.0, yaw: 1.57 }, entry_anchor: { x: 6.0, y: 3.5, yaw: 1.57 }, summary: "" }
+  "1809": { name: "传感器测试间", zone: "north_wing", door_waypoint: { x: 4.0, y: 3.0, yaw: 1.57 }, entry_anchor: { x: 4.0, y: 3.5, yaw: 1.57 }, summary: "" }
+  "1810": { name: "机器人装配间", zone: "west_wing", door_waypoint: { x: -2.0, y: 0.0, yaw: 3.14 }, entry_anchor: { x: -2.5, y: 0.0, yaw: 3.14 }, summary: "" }
+  "1811": { name: "语音声学实验间", zone: "west_wing", door_waypoint: { x: -4.0, y: 0.0, yaw: 3.14 }, entry_anchor: { x: -4.5, y: 0.0, yaw: 3.14 }, summary: "" }
+  "1812": { name: "端侧推理实验间", zone: "west_wing", door_waypoint: { x: -6.0, y: 0.0, yaw: 3.14 }, entry_anchor: { x: -6.5, y: 0.0, yaw: 3.14 }, summary: "" }
+  "1813": { name: "安全测试隔离间", zone: "west_wing", door_waypoint: { x: -8.0, y: 0.0, yaw: 3.14 }, entry_anchor: { x: -8.5, y: 0.0, yaw: 3.14 }, summary: "" }
+  "1814": { name: "空间智能实验室", zone: "west_wing", door_waypoint: { x: -10.0, y: 0.0, yaw: 3.14 }, entry_anchor: { x: -10.5, y: 0.0, yaw: 3.14 }, summary: "" }
+devices: {}
+routes: {}
+custom_routes: []

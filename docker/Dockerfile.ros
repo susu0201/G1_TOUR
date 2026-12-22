@@ -1,0 +1,52 @@
+# Standalone ROS 2 Humble container for agibot_x2_tour_guide (RTX 5090 D v2 / sm_120).
+# Independent of any external workspace images.
+ARG BASE_IMAGE=osrf/ros:humble-desktop-full
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Configure Tsinghua PyPI mirror
+RUN printf '[global]\nindex-url = https://pypi.tuna.tsinghua.edu.cn/simple\ntrusted-host = pypi.tuna.tsinghua.edu.cn\n' > /etc/pip.conf
+
+# Install ROS 2 Humble CycloneDDS, Nav2 stack (MPPI + SmacPlanner2D + voxel costmap + pointcloud_to_laserscan)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-humble-rmw-cyclonedds-cpp \
+    ros-humble-navigation2 \
+    ros-humble-nav2-bringup \
+    ros-humble-nav2-mppi-controller \
+    ros-humble-pointcloud-to-laserscan \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install PyTorch CUDA 12.8 (supports RTX 5090 D v2 sm_120) and lightweight Web/Vision/Test deps
+RUN pip3 install --no-cache-dir \
+    torch torchvision --index-url https://download.pytorch.org/whl/cu128 && \
+    pip3 install --no-cache-dir \
+    fastapi \
+    flask \
+    waitress \
+    "uvicorn[standard]" \
+    httpx \
+    requests \
+    websockets \
+    python-multipart \
+    openai-clip \
+    ultralytics \
+    ftfy \
+    regex \
+    pyyaml \
+    pillow
+
+ARG USER_NAME=zzh
+ARG USER_UID=1001
+ARG USER_GID=1001
+RUN if ! id -u "${USER_NAME}" >/dev/null 2>&1; then \
+      groupadd -g "${USER_GID}" "${USER_NAME}" && \
+      useradd -m -u "${USER_UID}" -g "${USER_GID}" -s /bin/bash "${USER_NAME}"; \
+    fi
+
+# Non-destructive ROS 2 environment convenience snippet
+RUN printf '\n# agibot_x2_tour_guide ROS 2 setup\nif [ -f /opt/ros/humble/setup.bash ]; then\n  source /opt/ros/humble/setup.bash\nfi\nif [ -f /home/zzh/workspace/agibot_x2_tour_guide/ros2_ws/install/setup.bash ]; then\n  source /home/zzh/workspace/agibot_x2_tour_guide/ros2_ws/install/setup.bash\nfi\n' >> "/home/${USER_NAME}/.bashrc"
+
+USER ${USER_NAME}
+WORKDIR /home/zzh/workspace/agibot_x2_tour_guide

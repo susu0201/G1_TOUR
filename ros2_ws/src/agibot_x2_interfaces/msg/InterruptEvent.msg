@@ -1,0 +1,9 @@
+builtin_interfaces/Time stamp
+string source
+float64 doa_deg
+float64 distance_m
+float64 snr_db
+bool wake_word_detected
+string transcript
+bool accepted
+string reason

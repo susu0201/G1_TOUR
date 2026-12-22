@@ -1,0 +1,54 @@
+/**:
+    ros__parameters:
+        feature_extract_enable: false
+        point_filter_num: 2
+        max_iteration: 4
+        filter_size_surf: 0.15
+        filter_size_map: 0.20
+        cube_side_length: 200.0
+        runtime_pos_log_enable: false
+        map_file_path: "/tmp/fast_lio_map.pcd"
+
+        common:
+            lid_topic: "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud"
+            imu_topic: "/clean/imu"
+            odom_frame: "odom"
+            body_frame: "base_link"
+            time_sync_en: false
+            time_offset_lidar_to_imu: 0.0
+
+        preprocess:
+            lidar_type: 5               # PointCloud2 -> Preprocess::rs_handler (RoboSense E1R)
+            scan_line: 72
+            blind: 0.25
+            body_filter_en: true        # Filter torso/swinging-arm self-hits before ikd-Tree
+            timestamp_unit: 3           # nanoseconds (E1R timestamp is per-frame relative ns offset)
+            scan_rate: 10
+
+        mapping:
+            stationary_init_en: true    # X2: wait for a continuous quiet E1R IMU window
+            acc_cov: 0.5                # Increased for bipedal gait impacts
+            gyr_cov: 0.1
+            b_acc_cov: 0.0001
+            b_gyr_cov: 0.0001
+            fov_degree: 120.0           # RoboSense E1R horizontal FOV
+            det_range: 20.0             # Indoor range clamp (blocks 30-45m outdoor glass-window ghosts)
+            extrinsic_est_en: false
+            gravity_align_en: true      # Align initial state.rot to gravity so odom +Z is strictly vertical
+            # Virtual upright imu_base (base_link-parallel) <- raw lidar_chest_front frame
+            extrinsic_T: [-0.00423, 0.01115, -0.01580]
+            extrinsic_R: [0.999958,  0.006994, -0.005923,
+                          0.005940, -0.002341,  0.999980,
+                          0.006980, -0.999973, -0.002383]
+
+        publish:
+            path_en: false
+            effect_map_en: false
+            map_en: false
+            scan_publish_en: true
+            dense_publish_en: false
+            scan_bodyframe_pub_en: false
+
+        pcd_save:
+            pcd_save_en: false
+            interval: -1

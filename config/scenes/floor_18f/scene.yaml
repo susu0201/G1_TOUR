@@ -1,0 +1,449 @@
+floor_name: 18F_Research_Lab
+scene_id: floor_18f
+description: 18F 科研实验室导览场景（待建图与真实资料绑定）
+map_source: svg_18f
+active_map_name: 18F_edit
+map_frame: map
+world_to_map:
+  calibrated: true
+  origin_x: 6.2
+  origin_y: -13.51
+  scale_x: 20.25
+  scale_y: -20.25
+  rotation_deg: -89.9
+  svg_origin_x: 410.0
+  svg_origin_y: 460.0
+  view_width: 820
+  view_height: 920
+  overlay_opacity: 0.55
+  overlay_enabled: true
+standby_point:
+  id: standby_point
+  name: 大厅待机位
+  x: 7.878
+  y: 0.667
+  yaw: 3.093
+welcome_point:
+  id: welcome_point
+  name: 迎宾位
+  x: 1.33
+  y: -2.704
+  yaw: -2.077
+corridor_waypoints: {}
+rooms:
+  '1801':
+    name: 具身智能实验室
+    zone: custom
+    corridor_waypoint: ''
+    door_waypoint:
+      x: 4.166
+      y: 0.077
+      yaw: 0.0
+    entry_anchor:
+      x: 4.166
+      y: 0.077
+      yaw: 0.0
+    door_check_required: false
+    summary: ''
+    polygon:
+    - - 10.722
+      - -4.487
+    - - -2.403
+      - -4.574
+    - - -2.34
+      - 4.658
+    - - 10.687
+      - 4.71
+  '1814':
+    name: 空间智能实验室
+    zone: custom
+    corridor_waypoint: ''
+    door_waypoint:
+      x: -9.931
+      y: -4.255
+      yaw: 0.0
+    entry_anchor:
+      x: -9.931
+      y: -4.255
+      yaw: 0.0
+    door_check_required: false
+    summary: ''
+    polygon:
+    - - -14.685
+      - 4.578
+    - - -5.056
+      - 4.439
+    - - -5.056
+      - -13.157
+    - - -14.927
+      - -12.88
+  wc:
+    name: 厕所
+    zone: custom
+    corridor_waypoint: ''
+    door_waypoint:
+      x: 11.544
+      y: -16.934
+      yaw: 0.0
+    entry_anchor:
+      x: 11.544
+      y: -16.934
+      yaw: 0.0
+    door_check_required: false
+    summary: ''
+    polygon:
+    - - 12.33
+      - -19.569
+    - - 10.896
+      - -19.606
+    - - 10.825
+      - -14.309
+    - - 12.124
+      - -14.253
+  meet:
+    name: 开放会议室
+    zone: custom
+    corridor_waypoint: ''
+    door_waypoint:
+      x: 21.178
+      y: -25.558
+      yaw: 0.0
+    entry_anchor:
+      x: 21.178
+      y: -25.558
+      yaw: 0.0
+    door_check_required: false
+    summary: ''
+    polygon:
+    - - 23.727
+      - -30.636
+    - - 18.7
+      - -30.805
+    - - 19.027
+      - -20.488
+    - - 23.257
+      - -20.302
+devices:
+  poi_1801_mxoqyeij:
+    footprint_bounds:
+    - -2.3957857752897915
+    - -4.220021742945388
+    - -0.4966251720089816
+    - -2.374391009381551
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 5g远程驾驶小车
+    room_id: '1801'
+    size_class: medium
+    pose:
+      x: 0.313
+      y: -2.453
+      yaw: -2.771
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: smile_welcome
+    offline_audio_id: offline_poi_1801_mxoqyeij
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1801_mxoqz7n3:
+    footprint_bounds:
+    - -1.9955105906586583
+    - -1.8476293405056783
+    - -0.7939435158003549
+    - 0.6146056233621437
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 四足巡检机器狗
+    room_id: '1801'
+    size_class: medium
+    pose:
+      x: 0.467
+      y: -0.727
+      yaw: 2.952
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: smile_welcome
+    offline_audio_id: offline_poi_1801_mxoqz7n3
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1801_mxpxnph9:
+    footprint_bounds:
+    - 8.016570210076168
+    - 2.4516963247363
+    - 9.449672051477062
+    - 4.328381201893799
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 宇树G1人形机器人
+    room_id: '1801'
+    size_class: medium
+    pose:
+      x: 7.196
+      y: 1.697
+      yaw: 0.671
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: smile_welcome
+    offline_audio_id: offline_poi_1801_mxpxnph9
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1801_mxpxvwjg:
+    footprint_bounds:
+    - 4.256028398537903
+    - -3.6288476595297796
+    - 5.887628563079536
+    - -1.3939990639597049
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 机械臂
+    room_id: '1801'
+    size_class: medium
+    pose:
+      x: 6.387
+      y: -0.261
+      yaw: -2.256
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: smile_welcome
+    offline_audio_id: offline_poi_1801_mxpxvwjg
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1814_mxqyciit:
+    footprint_bounds:
+    - -8.069318802865254
+    - -3.2850683395818745
+    - -5.332997663073994
+    - -0.44483627043145324
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 无人机体验设备
+    room_id: '1814'
+    size_class: medium
+    pose:
+      x: -9.559
+      y: -2.177
+      yaw: 0.197
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: warm_smile
+    offline_audio_id: offline_poi_1814_mxqyciit
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1814_mxqyepeh:
+    footprint_bounds:
+    - -8.069318802865254
+    - -6.6448550555281045
+    - -5.436908592433156
+    - -4.358814609626546
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 4D高斯文旅沉浸式体验设备
+    room_id: '1814'
+    size_class: medium
+    pose:
+      x: -9.489
+      y: -5.571
+      yaw: 0.172
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: warm_smile
+    offline_audio_id: offline_poi_1814_mxqyepeh
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1814_mxqyffb8:
+    footprint_bounds:
+    - -11.5676534246237
+    - -12.775599887718649
+    - -6.753113697649205
+    - -8.272792948821639
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 4D高斯拍摄设备
+    room_id: '1814'
+    size_class: medium
+    pose:
+      x: -10.113
+      y: -6.853
+      yaw: -1.26
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: warm_smile
+    offline_audio_id: offline_poi_1814_mxqyffb8
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1814_mxqygcck:
+    footprint_bounds:
+    - 16.419023549443864
+    - -11.978949429298408
+    - 21.822391876120278
+    - -6.748765984887267
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 无人机测试场地
+    room_id: '1814'
+    size_class: medium
+    pose:
+      x: 21.649
+      y: -5.571
+      yaw: -1.989
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: warm_smile
+    offline_audio_id: offline_poi_1814_mxqygcck
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1814_mxqyhdf0:
+    footprint_bounds:
+    - -14.72051369046062
+    - -10.6511367200861
+    - -13.6507279031972
+    - -9.520797020336072
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 3D高斯拍摄建模设备
+    room_id: '1814'
+    size_class: medium
+    pose:
+      x: -12.904
+      y: -9.38
+      yaw: -2.59
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    gesture_cue: present_right_open
+    expression_cue: warm_smile
+    offline_audio_id: offline_poi_1814_mxqyhdf0
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_1801_mxr5oguy:
+    footprint_bounds:
+    - 1.405677433861979
+    - 2.5288071614112657
+    - 1.912923430555406
+    - 3.347335406225662
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 触觉灵巧手
+    room_id: '1801'
+    size_class: medium
+    pose:
+      x: 1.733
+      y: 0.736
+      yaw: 1.691
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    visual_desc: ''
+    reference_images: []
+    gesture_cue: present_right_open
+    expression_cue: smile_welcome
+    offline_audio_id: offline_poi_1801_mxr5oguy
+    script_ids: {}
+    visual_align:
+      enabled: false
+  poi_meet_mxr5r1ta:
+    footprint_bounds:
+    - 19.202465729252793
+    - -30.249736821983205
+    - 23.166044875561568
+    - -20.876016797136174
+    footprint_polygon: []
+    arrival_tolerance_m: 0.45
+    map_name: 18F_edit
+    map_version: '1797340549512790598'
+    name: 会议室
+    room_id: meet
+    size_class: medium
+    pose:
+      x: 19.81
+      y: -18.214
+      yaw: -1.288
+    standoff_distance_m: 1.1
+    movable: false
+    aliases: []
+    visual_desc: ''
+    reference_images: []
+    gesture_cue: present_right_open
+    expression_cue: smile_welcome
+    offline_audio_id: offline_poi_meet_mxr5r1ta
+    script_ids: {}
+    visual_align:
+      enabled: false
+routes:
+  route_1797478264807:
+  - '1801'
+  - '1814'
+  - meet
+custom_routes:
+- route_id: route_1797478264807
+  name: 18ftest
+  description: ''
+  room_ids:
+  - '1801'
+  - '1814'
+  - meet
+  stops:
+  - room_id: '1801'
+    poi_ids:
+    - poi_1801_mxoqyeij
+    - poi_1801_mxoqz7n3
+    - poi_1801_mxpxvwjg
+    - poi_1801_mxpxnph9
+    include_room_intro: true
+  - room_id: '1814'
+    poi_ids:
+    - poi_1814_mxqyffb8
+    - poi_1814_mxqyhdf0
+    - poi_1814_mxqyepeh
+    - poi_1814_mxqyciit
+    include_room_intro: true
+  - room_id: meet
+    poi_ids:
+    - poi_meet_mxr5r1ta
+    include_room_intro: false
+  return_to_standby: true
