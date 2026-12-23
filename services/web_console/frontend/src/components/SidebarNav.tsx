@@ -92,7 +92,7 @@ export function SidebarNav({
         <RadarMark />
         <div className="min-w-0">
           <div className="text-[16px] font-bold tracking-[0.08em] bg-gradient-to-r from-cyan-500 to-blue-600 bg-clip-text text-transparent leading-tight">
-            AGIBOT X2
+            UNITREE G1
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 tracking-wide truncate mt-0.5">
             智能作业与导航中控

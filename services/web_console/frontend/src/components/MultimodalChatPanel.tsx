@@ -97,7 +97,7 @@ interface MultimodalChatPanelProps {
 }
 
 const BACKEND_OPTIONS: { value: BrainBackend; label: string }[] = [
-  { value: 'local_omni', label: 'local_omni (4090)' },
+  { value: 'local_omni', label: 'local_omni (5090)' },
   { value: 'cloud_api', label: 'cloud_api (云端 API)' },
   { value: 'offline_fallback', label: 'offline_fallback' },
 ];
@@ -814,10 +814,10 @@ export function MultimodalChatPanel({
               <Bot className="w-6 h-6" />
             </div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              灵犀 X2 Ultra 多模态导览工作台已就绪
+              宇树 G1（小宇）多模态导览工作台已就绪
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mt-1.5 leading-relaxed">
-              支持自然语言控制导航与讲解（Tool Calling 实时追踪）、防幻觉知识溯源、多视角视觉问答与按天对话记录存档。
+              支持自然语言控制导航与讲解（Tool Calling 实时追踪）、防幻觉知识溯源、D435i 视觉问答与按天对话记录存档。
             </p>
           </div>
         ) : (
@@ -863,7 +863,7 @@ export function MultimodalChatPanel({
                   <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
                       <Bot className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-                      灵犀 X2 Ultra
+                      宇树 G1（小宇）
                     </span>
                     {msg.source === 'fsm' && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">
@@ -981,7 +981,7 @@ export function MultimodalChatPanel({
                               {isPlayingThis
                                 ? msg.ttsStreaming
                                   ? '正在边生成边流式播报语音...'
-                                  : '正在播放灵犀语音合成...'
+                                  : '正在播放小宇语音合成...'
                                 : msg.ttsStreaming
                                   ? '正在流式接收语音分片...'
                                   : 'TTS 语音播报已生成'}
@@ -1063,7 +1063,7 @@ export function MultimodalChatPanel({
         {sending && (
           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 pl-2">
             <Loader2 className="w-4 h-4 animate-spin text-cyan-500" />
-            <span>灵犀 X2 正在推理并检索 18F 知识库...</span>
+            <span>宇树 G1 正在推理并检索 18F 知识库...</span>
           </div>
         )}
       </div>
@@ -1184,7 +1184,7 @@ export function MultimodalChatPanel({
               aria-pressed={useRobotVision}
               title={
                 useRobotVision
-                  ? '提问时会自动挂载机器人多视角相机最近关键帧（默认 3 视角同步）'
+                  ? '提问时会自动挂载宇树 G1 前视 D435i 相机最近关键帧'
                   : '已暂停挂载机器人相机关键帧，点击重新启用'
               }
               className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1196,7 +1196,7 @@ export function MultimodalChatPanel({
               <Eye className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {useRobotVision
-                  ? `机载多视角视觉已挂载${typeof status.vision_ring_len === 'number' && status.vision_ring_len > 0 ? ` (${status.vision_ring_len})` : ''}`
+                  ? `D435i 机载视觉已挂载${typeof status.vision_ring_len === 'number' && status.vision_ring_len > 0 ? ` (${status.vision_ring_len})` : ''}`
                   : '机载视觉已暂停'}
               </span>
             </button>
@@ -1208,7 +1208,7 @@ export function MultimodalChatPanel({
           <div className="flex items-end gap-2">
             <div className="flex-1 min-w-0">
               <label htmlFor="multimodal-composer" className="sr-only">
-                输入给灵犀 X2 的指令或问题
+                输入给宇树 G1 的指令或问题
               </label>
               <textarea
                 id="multimodal-composer"

@@ -208,6 +208,9 @@ class G1TourBridgeNode(Node):
         self._enable_gestures: bool = False
         self._estop: bool = False
         self._hard_brake_enabled: bool = True
+        self._unbounded_motion: bool = False
+        self._auto_speaking_gestures: bool = True
+        self._tts_engine_mode: str = "cosyvoice_stream"
         self._task_seq: int = 0
 
         # Pose & sensor telemetry
@@ -218,6 +221,8 @@ class G1TourBridgeNode(Node):
         self._reloc_last_mono: float = -1e9
         self._relocalized: bool = False
         self._bridge_status: Dict[str, Any] = {}
+        self._rc_cancel_seq_seen: Optional[int] = None
+        self._rc_lock_seq_seen: Optional[int] = None
 
         # Active Nav2 goal & multi-waypoint queue
         self._active_goal_handle: Any = None
@@ -226,11 +231,15 @@ class G1TourBridgeNode(Node):
         self._wp_index: int = 0
         self._wp_stop_flag: bool = False
 
-        # Auto-tour narration FSM state
+        # Auto-tour narration & action sequence FSM state
         self._tour_active: bool = False
         self._tour_paused: bool = False
         self._tour_gen: int = 0
         self._suppress_next_explain: bool = False
+        self._welcome_on_arrival: bool = False
+        self._seq_gen: int = 0
+        self._nav_done_event = threading.Event()
+        self._nav_last_status: int = 0
 
         # Media (PC2 speaker/mic) & gesture state
         self._speaking: bool = False
@@ -318,9 +327,48 @@ class G1TourBridgeNode(Node):
     def _on_bridge_status(self, msg: String) -> None:
         try:
             data = json.loads(str(msg.data or "{}"))
-            if isinstance(data, dict):
+            if not isinstance(data, dict):
+                return
+            trigger_cancel = False
+            trigger_lock = False
+            with self._lock:
+                self._bridge_status = data
+                if "rc_cancel_seq" in data:
+                    cseq = int(data["rc_cancel_seq"])
+                    if self._rc_cancel_seq_seen is None:
+                        self._rc_cancel_seq_seen = cseq
+                    elif cseq != self._rc_cancel_seq_seen:
+                        self._rc_cancel_seq_seen = cseq
+                        if cseq > 0:
+                            trigger_cancel = True
+                if "rc_lock_seq" in data:
+                    lseq = int(data["rc_lock_seq"])
+                    if self._rc_lock_seq_seen is None:
+                        self._rc_lock_seq_seen = lseq
+                    elif lseq != self._rc_lock_seq_seen:
+                        self._rc_lock_seq_seen = lseq
+                        if lseq > 0:
+                            trigger_lock = True
+                            trigger_cancel = True
+            if trigger_lock:
                 with self._lock:
-                    self._bridge_status = data
+                    self._enable_locomotion = False
+                    self._teleop_twist = None
+                self._cancel_active_nav("rc_F1_lock")
+                if self.mode == "live":
+                    threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/stop", {}, 1.5), daemon=True).start()
+                with self._lock:
+                    self._detail_message = "实体遥控 F1 已中止导航/导览并锁定底盘"
+                self.get_logger().warn("RC shortcut F1 triggered: cancelled active nav/tour & locked locomotion")
+            elif trigger_cancel:
+                with self._lock:
+                    self._teleop_twist = None
+                self._cancel_active_nav("rc_Select_cancel")
+                if self.mode == "live":
+                    threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/stop", {}, 1.5), daemon=True).start()
+                with self._lock:
+                    self._detail_message = "实体遥控 Select 已中止导航/导览（已停止，不再继续）"
+                self.get_logger().warn("RC shortcut Select triggered: cancelled active nav/tour")
         except Exception:
             pass
 
@@ -486,7 +534,7 @@ class G1TourBridgeNode(Node):
             suppressed = self._suppress_next_explain
             self._suppress_next_explain = False
 
-        if can_g:
+        if can_g and self._auto_speaking_gestures:
             self._dispatch_gesture("present")
 
         if not suppressed:
@@ -545,6 +593,184 @@ class G1TourBridgeNode(Node):
                 str(next_wp.get("label") or f"导览#{self._wp_index + 1}"),
             )
 
+    def _run_single_explain(self, poi_id: str, label: str, room_id: str, audience_level: str, seq_gen: int) -> None:
+        """Explain a single device/POI on demand without advancing a tour route."""
+        with self._lock:
+            if self._estop or self._seq_gen != seq_gen:
+                return
+            self._state = "EXPLAINING"
+            if room_id:
+                self._current_room_id = room_id
+            if poi_id:
+                self._current_poi_id = poi_id
+            self._detail_message = f"正在讲解：{label}"
+            can_g = self._enable_gestures and not self._estop and self._auto_speaking_gestures
+            suppressed = self._suppress_next_explain
+            self._suppress_next_explain = False
+
+        if can_g:
+            self._dispatch_gesture("present")
+
+        if not suppressed:
+            level_hint = {
+                "brief": "用1到2句精炼口语点出核心亮点",
+                "expert": "结合技术原理与关键细节深入讲解（3到4句自然口语）",
+            }.get(audience_level, "用2到3句自然亲切的展厅导览员口吻简明介绍")
+            room_prefix = f"{room_id}房间的" if room_id else ""
+            prompt = f"请介绍{room_prefix}「{label}」（点位 {poi_id or label}），{level_hint}，不要调用移动工具。"
+            _http_json(
+                f"{self.console_url}/api/interact",
+                {"query_text": prompt, "enable_tts": True, "attach_recent_frames": False},
+                timeout_s=45.0,
+            )
+
+        time.sleep(1.2)
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline and not self._stop_threads.is_set():
+            with self._lock:
+                if self._estop or self._seq_gen != seq_gen:
+                    return
+                speaking = self._speaking
+            if not speaking:
+                break
+            time.sleep(0.3)
+
+        with self._lock:
+            if self._state == "EXPLAINING" and not self._tour_active and not self._nav_active:
+                self._state = "IDLE"
+                self._detail_message = f"讲解完成：{label}"
+
+    def _run_welcome_greeting(self, seq_gen: int) -> None:
+        """Play welcome wave gesture and greeting speech upon reaching welcome_point."""
+        with self._lock:
+            if self._estop or self._seq_gen != seq_gen:
+                return
+            self._state = "EXPLAINING"
+            self._detail_message = "迎宾就位，正在致欢迎辞"
+            can_g = self._enable_gestures and not self._estop
+            suppressed = self._suppress_next_explain
+            self._suppress_next_explain = False
+
+        if can_g:
+            self._dispatch_gesture("wave_welcome")
+
+        if not suppressed:
+            prompt = "你现在位于十八层科研展厅迎宾位，请作为宇树G1导览伙伴小宇，用1到2句热情自然的口语向到访嘉宾致欢迎辞，不要调用移动工具。"
+            _http_json(
+                f"{self.console_url}/api/interact",
+                {"query_text": prompt, "enable_tts": True, "attach_recent_frames": False},
+                timeout_s=35.0,
+            )
+
+        time.sleep(1.2)
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline and not self._stop_threads.is_set():
+            with self._lock:
+                if self._estop or self._seq_gen != seq_gen:
+                    return
+                speaking = self._speaking
+            if not speaking:
+                break
+            time.sleep(0.3)
+
+        with self._lock:
+            if self._state == "EXPLAINING" and not self._tour_active and not self._nav_active:
+                self._state = "IDLE"
+                self._detail_message = "迎宾完成，随时可以开始导览"
+
+    def _run_action_sequence(self, steps: List[Dict[str, Any]], seq_gen: int) -> None:
+        """Execute a multi-step action sequence (from Brain/MCP) serially with clean cancellation."""
+        total = len(steps)
+        for idx, step in enumerate(steps):
+            with self._lock:
+                if self._estop or self._seq_gen != seq_gen or self._stop_threads.is_set():
+                    return
+                self._detail_message = f"正在执行复合动作 ({idx + 1}/{total}): {step.get('name', '')}"
+
+            name = str(step.get("name") or "").strip().lower()
+            args = dict(step.get("arguments") or {})
+
+            if name in ("turn_body", "move_relative", "navigate_pose", "navigate_to_room", "return_to_standby"):
+                with self._lock:
+                    if not self._enable_locomotion:
+                        self._detail_message = f"动作序列中止：底盘运动已锁定（步骤 {idx + 1}/{total} {name}）"
+                        return
+                    cx, cy, cyaw = self._pose["x"], self._pose["y"], self._pose["yaw"]
+
+                ok_nav = False
+                if name == "turn_body":
+                    deg = max(-180.0, min(180.0, float(args.get("angle_deg", 0.0))))
+                    tyaw = math.atan2(math.sin(cyaw + math.radians(deg)), math.cos(cyaw + math.radians(deg)))
+                    ok_nav, _ = self._send_single_nav2_goal(cx, cy, tyaw, f"序列#{idx + 1} 转向({deg:+.0f}°)")
+                elif name == "move_relative":
+                    lim = 3.0 if self._unbounded_motion else 2.0
+                    dx = max(-lim, min(lim, float(args.get("dx_m", 0.0))))
+                    dy = max(-1.0, min(1.0, float(args.get("dy_m", 0.0))))
+                    gx = cx + dx * math.cos(cyaw) - dy * math.sin(cyaw)
+                    gy = cy + dx * math.sin(cyaw) + dy * math.cos(cyaw)
+                    ok_nav, _ = self._send_single_nav2_goal(gx, gy, cyaw, f"序列#{idx + 1} 移动({dx:+.2f}m,{dy:+.2f}m)")
+                elif name == "navigate_pose":
+                    gx, gy = float(args.get("x", cx)), float(args.get("y", cy))
+                    gyaw = float(args.get("yaw", cyaw))
+                    ok_nav, _ = self._send_single_nav2_goal(gx, gy, gyaw, str(args.get("label") or f"序列#{idx + 1}"))
+                else:
+                    rid = str(args.get("room_id") or ("standby_point" if name == "return_to_standby" else ""))
+                    pid = str(args.get("poi_id") or "")
+                    target = self._lookup_room_or_poi_pose(rid, pid)
+                    if target is not None:
+                        ok_nav, _ = self._send_single_nav2_goal(target["x"], target["y"], target["yaw"], target["label"])
+
+                if not ok_nav:
+                    with self._lock:
+                        self._detail_message = f"动作序列中止：{name} 导航下发失败"
+                    return
+
+                # Wait for this Nav2 goal to complete (up to 90s)
+                deadline = time.monotonic() + 90.0
+                while time.monotonic() < deadline and not self._stop_threads.is_set():
+                    if self._nav_done_event.wait(timeout=0.25):
+                        break
+                    with self._lock:
+                        if self._estop or self._seq_gen != seq_gen:
+                            return
+                with self._lock:
+                    if self._estop or self._seq_gen != seq_gen:
+                        return
+                    if self._nav_last_status != 4:
+                        self._detail_message = f"动作序列中止：{name} 未到达 (status={self._nav_last_status})"
+                        return
+            elif name == "play_gesture":
+                gid = str(args.get("gesture_id") or args.get("name") or "present_right_open")
+                ok_g, msg_g = self._dispatch_gesture(gid)
+                if ok_g:
+                    wait_s = 2.0 if idx + 1 < total else 0.5
+                    end_t = time.monotonic() + wait_s
+                    while time.monotonic() < end_t and not self._stop_threads.is_set():
+                        with self._lock:
+                            if self._estop or self._seq_gen != seq_gen:
+                                return
+                        time.sleep(0.15)
+                else:
+                    self.get_logger().warn(f"Sequence gesture step skipped: {msg_g}")
+            elif name == "set_volume":
+                vol = max(0, min(100, int(round(float(args.get("volume", 70))))))
+                with self._lock:
+                    self._speaker_volume = vol
+                if self.mode == "live":
+                    _http_json(f"{self.pc2_media_url}/volume", {"volume": vol}, 1.5)
+            elif name == "explain_device":
+                pid = str(args.get("poi_id") or "")
+                lvl = str(args.get("audience_level") or self._audience_level)
+                info = self._lookup_room_or_poi_pose("", pid) or {"label": pid or "当前设备", "room_id": self._current_room_id}
+                self._run_single_explain(pid, str(info.get("label") or pid), str(info.get("room_id") or ""), lvl, seq_gen)
+            elif name == "set_expression":
+                self.get_logger().info("Sequence step set_expression skipped (Unitree G1 has no facial screen)")
+
+        with self._lock:
+            if self._seq_gen == seq_gen and not self._nav_active and not self._tour_active:
+                self._state = "IDLE"
+                self._detail_message = f"复合动作序列已完成（共 {total} 步）"
+
     # -------------------- Scene POI Lookup --------------------
 
     def _lookup_room_or_poi_pose(self, room_id: str, poi_id: str) -> Optional[Dict[str, Any]]:
@@ -553,14 +779,59 @@ class G1TourBridgeNode(Node):
             return None
         try:
             sc = yaml.safe_load(scene_path.read_text(encoding="utf-8")) or {}
+            for special_key, fallback_label in (("welcome_point", "迎宾位"), ("standby_point", "大厅待机位")):
+                if room_id == special_key or poi_id == special_key:
+                    sp = sc.get(special_key)
+                    if isinstance(sp, dict) and "x" in sp and "y" in sp:
+                        return {
+                            "x": float(sp["x"]),
+                            "y": float(sp["y"]),
+                            "yaw": float(sp.get("yaw", 0.0)),
+                            "label": str(sp.get("name") or fallback_label),
+                            "room_id": special_key,
+                        }
             devs = sc.get("devices") or {}
-            if poi_id and poi_id in devs and isinstance(devs[poi_id].get("pose"), dict):
-                d = devs[poi_id]
-                return {"x": float(d["pose"]["x"]), "y": float(d["pose"]["y"]), "yaw": float(d["pose"].get("yaw", 0.0)), "label": str(d.get("name") or poi_id)}
+            if poi_id:
+                if poi_id in devs and isinstance(devs[poi_id].get("pose"), dict):
+                    d = devs[poi_id]
+                    return {
+                        "x": float(d["pose"]["x"]),
+                        "y": float(d["pose"]["y"]),
+                        "yaw": float(d["pose"].get("yaw", 0.0)),
+                        "label": str(d.get("name") or poi_id),
+                        "room_id": str(d.get("room_id") or ""),
+                    }
+                for k, d in devs.items():
+                    if str(d.get("name") or "").strip() == poi_id and isinstance(d.get("pose"), dict):
+                        return {
+                            "x": float(d["pose"]["x"]),
+                            "y": float(d["pose"]["y"]),
+                            "yaw": float(d["pose"].get("yaw", 0.0)),
+                            "label": str(d.get("name") or k),
+                            "room_id": str(d.get("room_id") or ""),
+                        }
             if room_id:
                 for k, d in devs.items():
                     if str(d.get("room_id") or "") == room_id and isinstance(d.get("pose"), dict):
-                        return {"x": float(d["pose"]["x"]), "y": float(d["pose"]["y"]), "yaw": float(d["pose"].get("yaw", 0.0)), "label": str(d.get("name") or k)}
+                        return {
+                            "x": float(d["pose"]["x"]),
+                            "y": float(d["pose"]["y"]),
+                            "yaw": float(d["pose"].get("yaw", 0.0)),
+                            "label": str(d.get("name") or k),
+                            "room_id": room_id,
+                        }
+                rooms = sc.get("rooms") or {}
+                rm = rooms.get(room_id)
+                if isinstance(rm, dict):
+                    anchor = rm.get("entry_anchor") or rm.get("door_waypoint")
+                    if isinstance(anchor, dict) and "x" in anchor and "y" in anchor:
+                        return {
+                            "x": float(anchor["x"]),
+                            "y": float(anchor["y"]),
+                            "yaw": float(anchor.get("yaw", 0.0)),
+                            "label": str(rm.get("name") or room_id),
+                            "room_id": room_id,
+                        }
         except Exception:
             return None
         return None
@@ -579,6 +850,10 @@ class G1TourBridgeNode(Node):
             self._tour_active = False
             self._tour_paused = False
             self._tour_gen += 1
+            self._seq_gen += 1
+            self._welcome_on_arrival = False
+            self._nav_last_status = 5
+            self._nav_done_event.set()
             self._waypoints.clear()
             self._target_pose = None
             self._distance_remaining_m = 0.0
@@ -612,6 +887,8 @@ class G1TourBridgeNode(Node):
         with self._lock:
             self._target_pose = {"x": round(x, 4), "y": round(y, 4), "yaw": round(yaw, 4)}
             self._nav_active = True
+            self._nav_last_status = 0
+            self._nav_done_event.clear()
             self._state = "NAVIGATING"
             self._detail_message = f"正在导航至 {label or f'({x:.2f}, {y:.2f})'}"
 
@@ -634,6 +911,8 @@ class G1TourBridgeNode(Node):
         except Exception as exc:
             with self._lock:
                 self._nav_active = False
+                self._nav_last_status = 6
+                self._nav_done_event.set()
                 self._state = "IDLE"
                 self._detail_message = f"Nav2 下发失败: {exc}"
             return
@@ -641,6 +920,8 @@ class G1TourBridgeNode(Node):
         if gh is None or not gh.accepted:
             with self._lock:
                 self._nav_active = False
+                self._nav_last_status = 6
+                self._nav_done_event.set()
                 self._state = "IDLE"
                 self._detail_message = f"Nav2 拒绝目标 {label}"
             return
@@ -659,11 +940,19 @@ class G1TourBridgeNode(Node):
 
         next_wp: Optional[Dict[str, Any]] = None
         narrate_stop: Optional[Tuple[Dict[str, Any], int]] = None
+        welcome_gen: Optional[int] = None
         with self._lock:
             self._active_goal_handle = None
+            self._nav_last_status = status
+            self._nav_done_event.set()
             if status == 4:  # SUCCEEDED
                 self._distance_remaining_m = 0.0
-                if self._tour_active and not self._wp_stop_flag and self._wp_index < len(self._waypoints):
+                if self._welcome_on_arrival:
+                    self._welcome_on_arrival = False
+                    self._nav_active = False
+                    self._target_pose = None
+                    welcome_gen = self._seq_gen
+                elif self._tour_active and not self._wp_stop_flag and self._wp_index < len(self._waypoints):
                     cur_stop = dict(self._waypoints[self._wp_index])
                     self._nav_active = False
                     narrate_stop = (cur_stop, self._tour_gen)
@@ -680,12 +969,21 @@ class G1TourBridgeNode(Node):
             else:
                 self._nav_active = False
                 self._tour_active = False
-                self._state = "IDLE"
+                self._welcome_on_arrival = False
+                if not self._estop:
+                    self._state = "IDLE"
                 self._waypoints.clear()
                 code_name = {5: "已取消", 6: "规划/执行中止"}.get(status, f"结束(code={status})")
-                self._detail_message = f"导航{code_name}: {label}"
+                if not self._estop:
+                    self._detail_message = f"导航{code_name}: {label}"
 
-        if narrate_stop is not None:
+        if welcome_gen is not None:
+            threading.Thread(
+                target=self._run_welcome_greeting,
+                args=(welcome_gen,),
+                daemon=True,
+            ).start()
+        elif narrate_stop is not None:
             threading.Thread(
                 target=self._run_tour_stop_narration,
                 args=(narrate_stop[0], narrate_stop[1]),
@@ -726,12 +1024,17 @@ class G1TourBridgeNode(Node):
                 self._enable_gestures = False
                 self._teleop_twist = None
             self._cancel_active_nav("estop")
+            with self._lock:
+                self._state = "ESTOP"
+                self._detail_message = "急停已激活（运动与手势已锁定，请点击「解除急停」恢复）"
             if self.mode == "live":
                 threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/stop", {}, 1.5), daemon=True).start()
             msg = "已触发急停并锁定运动"
         elif cmd == "clear_estop":
             with self._lock:
                 self._estop = False
+                if self._state == "ESTOP":
+                    self._state = "IDLE"
                 self._detail_message = "急停已解除（运动仍处于锁定，需手动解锁）"
             msg = "急停已解除"
         elif cmd in ("set_locomotion_enabled", "enable_locomotion", "disable_locomotion"):
@@ -749,6 +1052,18 @@ class G1TourBridgeNode(Node):
             with self._lock:
                 self._enable_gestures = override in ("1", "true", "on", "yes")
             msg = f"enable_gestures={self._enable_gestures}"
+        elif cmd == "set_unbounded_motion":
+            with self._lock:
+                self._unbounded_motion = override in ("1", "true", "on", "yes")
+            msg = f"unbounded_motion={self._unbounded_motion}"
+        elif cmd == "set_auto_speaking_gestures":
+            with self._lock:
+                self._auto_speaking_gestures = override in ("1", "true", "on", "yes")
+            msg = f"auto_speaking_gestures={self._auto_speaking_gestures}"
+        elif cmd == "set_tts_engine_mode":
+            with self._lock:
+                self._tts_engine_mode = override or poi_id or "cosyvoice_stream"
+            msg = f"tts_engine_mode={self._tts_engine_mode}"
         elif cmd in ("cancel_nav", "stop_motion", "pause"):
             with self._lock:
                 self._teleop_twist = None
@@ -869,15 +1184,75 @@ class G1TourBridgeNode(Node):
                         )
             except Exception as exc:
                 ok, msg, reason = False, f"无效 waypoint_mission 参数: {exc}", "invalid_args"
-        elif cmd in ("navigate_to_room", "return_standby"):
-            target = self._lookup_room_or_poi_pose(room_id or ("1801" if cmd == "return_standby" else ""), poi_id)
+        elif cmd in ("navigate_to_room", "jump_room", "return_standby"):
+            lookup_room = "standby_point" if cmd == "return_standby" else room_id
+            target = self._lookup_room_or_poi_pose(lookup_room, poi_id)
+            if target is None and cmd == "return_standby":
+                target = self._lookup_room_or_poi_pose("1801", "")
             if target is None:
                 ok, msg, reason = False, f"未找到房间/点位坐标 ({room_id}/{poi_id})", "poi_not_found"
             else:
                 with self._lock:
-                    self._target_room_id = room_id or "1801"
+                    self._seq_gen += 1
+                    self._welcome_on_arrival = False
+                    self._target_room_id = room_id or str(target.get("room_id") or "1801")
                     self._current_poi_id = poi_id
                 ok, msg = self._send_single_nav2_goal(target["x"], target["y"], target["yaw"], target["label"])
+        elif cmd == "start_welcome":
+            target = self._lookup_room_or_poi_pose("welcome_point", "") or self._lookup_room_or_poi_pose("standby_point", "")
+            with self._lock:
+                self._seq_gen += 1
+                sgen = self._seq_gen
+                self._tour_active = False
+                self._waypoints.clear()
+                self._wp_stop_flag = True
+                cx, cy = self._pose["x"], self._pose["y"]
+                loco_on = self._enable_locomotion
+            if target is not None and loco_on and math.hypot(target["x"] - cx, target["y"] - cy) > 0.45:
+                with self._lock:
+                    self._welcome_on_arrival = True
+                    self._target_room_id = "welcome_point"
+                ok, msg = self._send_single_nav2_goal(target["x"], target["y"], target["yaw"], target["label"])
+                if not ok:
+                    with self._lock:
+                        self._welcome_on_arrival = False
+            else:
+                threading.Thread(target=self._run_welcome_greeting, args=(sgen,), daemon=True).start()
+                msg = "已在当前位置启动迎宾播报与挥手"
+        elif cmd in ("explain_device", "explain_poi"):
+            target_info = self._lookup_room_or_poi_pose(room_id, poi_id)
+            label = str((target_info or {}).get("label") or poi_id or room_id or "当前展品")
+            eff_room = str((target_info or {}).get("room_id") or room_id or self._current_room_id)
+            eff_level = str(request.audience_level or self._audience_level or "standard")
+            with self._lock:
+                self._seq_gen += 1
+                sgen = self._seq_gen
+            threading.Thread(
+                target=self._run_single_explain,
+                args=(poi_id, label, eff_room, eff_level, sgen),
+                daemon=True,
+            ).start()
+            msg = f"已开始讲解：{label}"
+        elif cmd == "execute_sequence":
+            try:
+                steps = json.loads(poi_id or "[]")
+                if not isinstance(steps, list) or not steps:
+                    raise ValueError("steps must be a non-empty JSON array")
+                with self._lock:
+                    self._tour_active = False
+                    self._welcome_on_arrival = False
+                    self._waypoints.clear()
+                    self._wp_stop_flag = True
+                    self._seq_gen += 1
+                    sgen = self._seq_gen
+                threading.Thread(
+                    target=self._run_action_sequence,
+                    args=(steps, sgen),
+                    daemon=True,
+                ).start()
+                msg = f"已受理复合动作序列（共 {len(steps)} 步）"
+            except Exception as exc:
+                ok, msg, reason = False, f"无效 execute_sequence 参数: {exc}", "invalid_args"
         elif cmd == "move_relative":
             try:
                 p = json.loads(poi_id or "{}")
@@ -965,6 +1340,16 @@ class G1TourBridgeNode(Node):
             ok, msg = self._dispatch_gesture(gid)
             if not ok:
                 reason = "gesture_blocked"
+        elif cmd == "stop_gesture":
+            with self._lock:
+                if self._release_timer is not None:
+                    self._release_timer.cancel()
+                    self._release_timer = None
+            ok, msg = self._dispatch_gesture("release_arm", auto_release_s=0.0)
+            if not ok:
+                reason = "gesture_blocked"
+            else:
+                msg = "已中止当前手势并复位手臂"
         elif cmd == "set_audience_level":
             with self._lock:
                 self._audience_level = str(request.audience_level or "standard")
@@ -1113,10 +1498,14 @@ class G1TourBridgeNode(Node):
                 "front_obstacle_m": bs.get("front_obstacle_m"),
                 "front_obstacle_source": "mid360",
                 "safety_ready": True,
-                "battery_pct": bs.get("battery_pct", 95.0),
+                "battery_pct": bs.get("battery_pct", 95.0 if self.mode == "sim" else -1.0),
+                "battery_voltage": bs.get("battery_voltage"),
+                "chassis_temp_c": bs.get("chassis_temp_c"),
                 "speaker_volume": self._speaker_volume,
                 "speaking": self._speaking,
-                "auto_speaking_gestures": True,
+                "auto_speaking_gestures": self._auto_speaking_gestures,
+                "unbounded_motion": self._unbounded_motion,
+                "tts_engine_mode": self._tts_engine_mode,
                 "last_gesture_rpc_status": last_gesture_rpc,
                 "tour_progress": tour_progress,
                 "rc_override": bool(bs.get("rc_override", False)),

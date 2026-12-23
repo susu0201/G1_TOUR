@@ -275,10 +275,10 @@ export function MappingRelocPanel({
               const loops = Array.isArray((res.job.metrics as Record<string, unknown> | undefined)?.loop_constraints)
                 ? ((res.job.metrics as Record<string, unknown>).loop_constraints as unknown[]).length
                 : 0;
-              onNotify(`4090 闭环精修完成：${res.job.output_name}（${loops} 处回环）`, 'info');
+              onNotify(`5090 闭环精修完成：${res.job.output_name}（${loops} 处回环）`, 'info');
               onRefreshMonitor();
             } else if (res.job.status === 'failed') {
-              onNotify(`4090 闭环精修失败：${res.job.error || '未知错误'}`, 'error');
+              onNotify(`5090 闭环精修失败：${res.job.error || '未知错误'}`, 'error');
             }
           }
         })
@@ -303,9 +303,9 @@ export function MappingRelocPanel({
         bag_name: res.bag_name,
         output_name: res.output_name,
       });
-      onNotify(`已提交 4090 离线闭环精修任务：${res.output_name}`, 'info');
+      onNotify(`已提交 5090 离线闭环精修任务：${res.output_name}`, 'info');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '提交 4090 闭环精修失败', 'error');
+      onNotify(err instanceof Error ? err.message : '提交 5090 闭环精修失败', 'error');
     } finally {
       setRefineBusy(false);
     }
@@ -512,7 +512,7 @@ export function MappingRelocPanel({
                   onChange={(e) => setIncludeCameras(e.target.checked)}
                   disabled={mappingActive}
                 />
-                <span>同时包含三路压缩相机流（大带宽/占磁盘）</span>
+                <span>同时包含相机压缩流（大带宽/占磁盘）</span>
               </label>
             )}
 
@@ -698,7 +698,7 @@ export function MappingRelocPanel({
                     data-testid="bag-refine-4090-btn"
                     disabled={refineBusy || refineJob?.status === 'running' || !selectedBagName}
                     onClick={() => void handleStartRefine()}
-                    title="直接读取数据包，在 4090 闭环精修并输出最终 2D/3D 地图入库"
+                    title="直接读取数据包，在 5090 闭环精修并输出最终 2D/3D 地图入库"
                     className="w-full py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {refineBusy || refineJob?.status === 'running' ? (
@@ -706,7 +706,7 @@ export function MappingRelocPanel({
                     ) : (
                       <Sparkles className="w-3.5 h-3.5" />
                     )}
-                    <span>一键生成最终地图 (4090 闭环精修)</span>
+                    <span>一键生成最终地图 (5090 闭环精修)</span>
                   </button>
                   <button
                     type="button"
@@ -752,13 +752,13 @@ export function MappingRelocPanel({
                       : 'bg-cyan-500/10 border-cyan-500/35 text-cyan-700 dark:text-cyan-300'
                 }`}
               >
-                {refineJob.status === 'running' && `正在 4090 闭环精修 ${refineJob.bag_name} -> ${refineJob.output_name}...`}
+                {refineJob.status === 'running' && `正在 5090 闭环精修 ${refineJob.bag_name} -> ${refineJob.output_name}...`}
                 {refineJob.status === 'done' && `精修完成: ${refineJob.output_name}（已写入场景地图库）`}
                 {refineJob.status === 'failed' && `精修失败: ${refineJob.error || '未知错误'}`}
               </div>
             )}
             <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-              进程内隔离回放不干扰真机传感器；或点击「4090 闭环精修」直接离线消除漂移与地面歪斜。
+              进程内隔离回放不干扰真机传感器；或点击「5090 闭环精修」直接离线消除漂移与地面歪斜。
             </p>
           </>
         ) : (

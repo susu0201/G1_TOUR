@@ -47,12 +47,12 @@ export function SystemPromptPanel() {
     <section className="glass-panel rounded-2xl p-4 space-y-3" aria-label="提示词管理">
       <h2 className="text-sm font-bold">提示词管理</h2>
       <p className="text-xs text-slate-500">
-        修改由 4090 Brain 保存并在下一轮对话生效。可使用 {'{scene_scope}'} 与 {'{audience_level}'} 占位符；工具协议与执行校验不可编辑。
+        修改由 5090 Brain 保存并在下一轮对话生效。可使用 {'{scene_scope}'} 与 {'{audience_level}'} 占位符；工具协议与执行校验不可编辑。
       </p>
       {error && <p role="alert" className="text-xs text-rose-600">{error}</p>}
       {notice && <p role="status" className="text-xs text-emerald-600">{notice}</p>}
       {config?.source === 'invalid_override' && <p className="text-xs text-amber-600">本地覆盖无效，目前使用默认提示词。</p>}
-      {busy && !draft && <p role="status" className="text-xs">正在读取 4090 Brain 配置…</p>}
+      {busy && !draft && <p role="status" className="text-xs">正在读取 5090 Brain 配置…</p>}
       {draft && sections.map(([key, title]) => (
         <label key={key} className="block space-y-1 text-xs font-medium">
           <span>{title}</span>

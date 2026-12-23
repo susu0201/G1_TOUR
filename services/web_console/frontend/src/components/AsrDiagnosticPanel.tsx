@@ -15,7 +15,7 @@ export function AsrDiagnosticPanel() {
       const res = await consoleApi.getAsrDebugRecent(30);
       setData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取 4090 语音诊断缓存失败');
+      setError(err instanceof Error ? err.message : '读取 5090 语音诊断缓存失败');
     } finally {
       setLoading(false);
     }
@@ -34,7 +34,7 @@ export function AsrDiagnosticPanel() {
           <Mic className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
           <div>
             <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-              4090 语音识别实时抓包与回听诊断 ({clips.length})
+              5090 语音识别实时抓包与回听诊断 ({clips.length})
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               直连本地 `:8115/asr/debug/recent`（即使机器人离线也可查看历史拾音增益与 ASR 结果） · 引擎: {data?.engine || '--'}

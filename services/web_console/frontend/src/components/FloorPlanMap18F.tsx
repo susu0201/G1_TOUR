@@ -1009,7 +1009,7 @@ export function FloorPlanMap18F({
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-            <span>灵犀 X2（点击任意房间可导航或讲解）</span>
+            <span>宇树 G1（点击任意房间可导航或讲解）</span>
           </span>
         </div>
         <span className="font-mono text-[10.5px] text-slate-400 dark:text-slate-500">

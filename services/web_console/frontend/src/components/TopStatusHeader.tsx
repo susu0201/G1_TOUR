@@ -395,7 +395,7 @@ export function TopStatusHeader({
               onClick={() => onToggleWakeMode(!wakeRequired)}
               title={
                 wakeRequired
-                  ? `唤醒词模式（需说「${status.voice_session?.wake_word || '灵犀'}」，点击切为免唤醒直通）`
+                  ? `唤醒词模式（需说「${status.voice_session?.wake_word || '小宇'}」，点击切为免唤醒直通）`
                   : '免唤醒直通模式（说话直接响应，点击开启唤醒词防误触）'
               }
               className={`h-8 px-2 rounded-xl border text-[11.5px] font-medium inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${

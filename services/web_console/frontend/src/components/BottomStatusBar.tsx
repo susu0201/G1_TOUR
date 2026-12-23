@@ -94,7 +94,7 @@ export function BottomStatusBar({
               : status.bridge_mode === 'ros2'
                 ? 'ROS 2 真机已连接'
                 : isGatewayOffline
-                  ? '4090 离线管理'
+                  ? '5090 离线管理'
                   : '本地仿真已连接'}
           </strong>
         </span>

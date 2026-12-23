@@ -98,11 +98,26 @@ class _SileroVadHelper:
 
 
 def _soft_limit_pcm16(pcm: bytes) -> bytes:
+    """Adaptive RMS loudness boost + smooth tanh soft-limiter for crisp G1 speaker output."""
     if not pcm:
         return pcm
     samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-    samples = 1.45 * samples / (1.0 + 0.45 * np.abs(samples))
-    return np.clip(samples * 32767.0, -32768.0, 32767.0).astype("<i2").tobytes()
+    if len(samples) == 0:
+        return pcm
+    target_rms = float(os.environ.get("G1_AUDIO_TARGET_RMS", "0.24"))
+    max_gain = float(os.environ.get("G1_AUDIO_MAX_GAIN", "4.5"))
+    min_gain = float(os.environ.get("G1_AUDIO_MIN_GAIN", "1.45"))
+    # Measure active (non-silence) speech RMS so quiet pauses don't bias the gain
+    active = samples[np.abs(samples) > 0.012]
+    if len(active) >= 64:
+        rms = float(np.sqrt(np.mean(active * active)))
+        gain = max(min_gain, min(max_gain, target_rms / max(rms, 1e-4)))
+    else:
+        gain = min_gain
+    boosted = samples * gain
+    # Smooth soft limiter preserves punch without harsh clipping
+    limited = 0.95 * np.tanh(boosted / 0.95)
+    return np.clip(limited * 32767.0, -32768.0, 32767.0).astype("<i2").tobytes()
 
 
 def _decode_wav_to_pcm16_16k(wav_bytes: bytes) -> bytes:

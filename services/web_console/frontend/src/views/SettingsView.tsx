@@ -127,7 +127,7 @@ export function SettingsView({
     unbounded_motion: Boolean(status.unbounded_motion),
     motion_max_dx_m: typeof status.motion_max_dx_m === 'number' ? status.motion_max_dx_m : 1.0,
     wake_word_required: Boolean(status.voice_session?.wake_word_required),
-    wake_word: status.voice_session?.wake_word || '灵犀',
+    wake_word: status.voice_session?.wake_word || '小宇',
   });
   const [fluencyBusy, setFluencyBusy] = useState(false);
   const [asrDebug, setAsrDebug] = useState<AsrDebugResponse | null>(null);
@@ -311,7 +311,7 @@ export function SettingsView({
         {(
           [
             ['audio', '扬声器音量与语音', Volume2],
-            ['brain', '4090 大脑与联网', Brain],
+            ['brain', '5090 大脑与联网', Brain],
             ['prompt', '提示词管理', ShieldCheck],
             ['presets', '手势与表情库', Hand],
             ['scenes', '多场景迁移管理', FolderSync],
@@ -459,7 +459,7 @@ export function SettingsView({
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 inline-flex items-center gap-2">
                   <SlidersHorizontal className="w-4 h-4 text-cyan-600" />
-                  <span>4090 CosyVoice2 音色与语速</span>
+                  <span>5090 CosyVoice2 音色与语速</span>
                 </h2>
                 <button
                   type="button"
@@ -513,7 +513,7 @@ export function SettingsView({
                   </div>
                 </div>
               ) : (
-                <div className="text-xs text-slate-400">正在等待 4090 Brain 服务返回音色配置...</div>
+                <div className="text-xs text-slate-400">正在等待 5090 Brain 服务返回音色配置...</div>
               )}
             </div>
 
@@ -543,9 +543,9 @@ export function SettingsView({
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                     {(
                       [
-                        ['cosyvoice_stream', '4090 CosyVoice2 流式', '自定义音色最佳，首句4字即推流（约0.6~0.9s）'],
+                        ['cosyvoice_stream', '5090 CosyVoice2 流式', '自定义音色最佳，首句4字即推流（约0.6~0.9s）'],
                         ['hybrid_fast', '混合极速模式', '≤28字短句走机载 PlayTts（~150ms），长文走 CosyVoice2'],
-                        ['onboard_tts', '机载 PlayTts 直出', '跳过4090合成，超低延迟原厂人声（适合高频对话）'],
+                        ['onboard_tts', '机载直出（兼容项）', '宇树 G1 默认走 5090 CosyVoice2 推流至本体喇叭'],
                       ] as const
                     ).map(([modeId, title, desc]) => {
                       const active = fluency.tts_engine_mode === modeId;
@@ -631,10 +631,10 @@ export function SettingsView({
                   <div className="min-w-0">
                     <div className="font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
                       <Mic className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
-                      <span>机载语音唤醒词防误触模式（{fluency.wake_word || '灵犀'}）</span>
+                      <span>机载语音唤醒词防误触模式（{fluency.wake_word || '小宇'}）</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      关闭（默认推荐）：免唤醒直通对话，对着机器人说话直接识别响应；开启：人群嘈杂时须先喊「{fluency.wake_word || '灵犀'}」唤醒后 30 秒内免重唤。
+                      关闭（默认推荐）：免唤醒直通对话，对着机器人说话直接识别响应；开启：人群嘈杂时须先喊「{fluency.wake_word || '小宇'}」唤醒后 30 秒内免重唤。
                     </p>
                   </div>
                   <button
@@ -690,10 +690,10 @@ export function SettingsView({
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 inline-flex items-center gap-2">
                     <Mic className="w-4 h-4 text-cyan-600" />
-                    <span>ASR 原声听诊（4090 落盘 raw / proc WAV 对比）</span>
+                    <span>ASR 原声听诊（5090 落盘 raw / proc WAV 对比）</span>
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    直听送入 4090 ASR 模型前的原始录音 (raw) 与预处理后音频 (proc)，10 秒定位模糊或误识根因
+                    直听送入 5090 ASR 模型前的原始录音 (raw) 与预处理后音频 (proc)，10 秒定位模糊或误识根因
                     {asrDebug?.dir ? ` · 目录 ${asrDebug.dir}` : ''}
                     {asrDebug?.engine ? ` · 引擎 ${asrDebug.engine}` : ''}
                   </p>
@@ -712,7 +712,7 @@ export function SettingsView({
               {!asrDebug || asrDebug.clips.length === 0 ? (
                 <div className="p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400 text-[11px]">
                   {asrDebug?.enabled === false
-                    ? '4090 语音服务暂未启用调试落盘或尚未连通（请确保 4090 speech_service 已更新并运行）。'
+                    ? '5090 语音服务暂未启用调试落盘或尚未连通（请确保 5090 speech_service 已更新并运行）。'
                     : '暂无落盘录音片段：请先在机器人前说几句话或发起一次语音交互后点击刷新。'}
                 </div>
               ) : (
@@ -1211,10 +1211,11 @@ export function SettingsView({
                   </div>
                 )}
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  提示：真机运行 <code className="font-mono">probe_x2_motions.py --write-verified</code> 后，系统会按本机固件实装清单自动更新已验证手势白名单。
+                  提示：已加载宇树 G1 实机内置 23 个手臂手势与 4 个表演动作清单（配置见 <code className="font-mono">config/robot_actions.yaml</code>）。
                 </p>
               </div>
 
+              {(presets?.expressions || []).length > 0 && (
               <div className="glass-panel rounded-2xl p-5 space-y-3">
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 inline-flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-cyan-600" />
@@ -1235,6 +1236,7 @@ export function SettingsView({
                   ))}
                 </div>
               </div>
+              )}
             </div>
           );
         })()}

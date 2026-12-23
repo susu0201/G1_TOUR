@@ -991,7 +991,7 @@ export default function App() {
 
   const handleProbeBrain = async () => {
     await fetchStatus(true);
-    pushToast('已完成 4090 链路探测', 'info');
+    pushToast('已完成 5090 链路探测', 'info');
   };
 
   const handleSwitchBrain = async (backend: BrainBackend, profile?: BrainProfile) => {
@@ -1242,7 +1242,7 @@ export default function App() {
           m.id === tempAssistantId
             ? {
                 ...m,
-                text: `通信异常：${msg}。请检查 4090 大脑服务状态或切换离线保底模式。`,
+                text: `通信异常：${msg}。请检查 5090 大脑服务状态或切换离线保底模式。`,
                 grounded: false,
                 mockInference: true,
                 ttsLoading: false,
@@ -1426,9 +1426,9 @@ export default function App() {
         <div className="glass-panel mx-2.5 mt-2.5 rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-7 h-7 rounded-xl btn-accent-grad text-xs font-extrabold flex items-center justify-center shrink-0">
-              X2
+              G1
             </span>
-            <span className="text-xs font-bold truncate">灵犀 X2 移动控制台</span>
+            <span className="text-xs font-bold truncate">宇树 G1 移动控制台</span>
           </div>
           <div className="flex items-center gap-1.5">
             <button

@@ -39,16 +39,25 @@ _DEFAULT_ROOM_MAP: Dict[str, str] = {
 }
 
 _DEFAULT_TERMS: List[Tuple[str, str]] = [
-    (r"\bRTX\s*4090\b", "四零九零"),
+    (r"(?<![A-Za-z0-9])RTX\s*5090(?![A-Za-z0-9])", "五零九零"),
+    (r"(?<!\d)5090(?!\d)", "五零九零"),
+    (r"(?<![A-Za-z0-9])RTX\s*4090(?![A-Za-z0-9])", "四零九零"),
     (r"(?<!\d)4090(?!\d)", "四零九零"),
-    (r"\b18[Ff]\b", "十八层"),
-    (r"\bFPS\b", "帧每秒"),
-    (r"(?<![A-Za-z])rad/s\b", "弧度每秒"),
-    (r"(?<![A-Za-z])m/s\b", "米每秒"),
-    (r"(?<![A-Za-z])km/h\b", "公里每小时"),
-    (r"\bWi-?Fi\b", "无线网"),
-    (r"\bRGB-?D\b", "深度视觉"),
-    (r"\bPOI\b", "点位"),
+    (r"(?<![A-Za-z0-9])18[Ff](?![A-Za-z0-9])", "十八层"),
+    (r"(?<![A-Za-z0-9])Unitree\s*G1(?![A-Za-z0-9])", "宇树G一"),
+    (r"(?<![A-Za-z0-9])Unitree(?![A-Za-z0-9])", "宇树"),
+    (r"(?<![A-Za-z0-9])G1(?![A-Za-z0-9])", "G一"),
+    (r"(?<![A-Za-z0-9])5G(?![A-Za-z0-9])", "五G"),
+    (r"(?<![A-Za-z0-9])D435i(?![A-Za-z0-9])", "D四三五i"),
+    (r"(?<![A-Za-z0-9])MID-?360\s*激光雷达", "三六零激光雷达"),
+    (r"(?<![A-Za-z0-9])MID-?360(?![A-Za-z0-9])", "三六零激光雷达"),
+    (r"(?<![A-Za-z])FPS(?![A-Za-z0-9])", "帧每秒"),
+    (r"(?<![A-Za-z])rad/s(?![A-Za-z0-9])", "弧度每秒"),
+    (r"(?<![A-Za-z])m/s(?![A-Za-z0-9])", "米每秒"),
+    (r"(?<![A-Za-z])km/h(?![A-Za-z0-9])", "公里每小时"),
+    (r"(?<![A-Za-z0-9])Wi-?Fi(?![A-Za-z0-9])", "无线网"),
+    (r"(?<![A-Za-z0-9])RGB-?D(?![A-Za-z0-9])", "深度视觉"),
+    (r"(?<![A-Za-z0-9])POI(?![A-Za-z0-9])", "点位"),
 ]
 
 _DEFAULT_UNIT_SUFFIXES: Dict[str, str] = {
@@ -522,6 +531,16 @@ _REGEX_CACHE_LOCK = threading.Lock()
 _COMPILED_NORM_CACHE: Dict[int, Any] = {}
 
 
+def _adapt_cjk_word_boundaries(pattern: str) -> str:
+    """Replace leading/trailing \\b with ASCII word boundaries so Chinese text adjacent to terms matches."""
+    p = str(pattern)
+    if p.startswith(r"\b"):
+        p = r"(?<![A-Za-z0-9_])" + p[2:]
+    if p.endswith(r"\b"):
+        p = p[:-2] + r"(?![A-Za-z0-9_])"
+    return p
+
+
 def _get_compiled_rules(
     room_map: Dict[str, str],
     term_list: List[Tuple[str, str]],
@@ -536,10 +555,11 @@ def _get_compiled_rules(
     if room_map:
         room_pat = "|".join(sorted((re.escape(k) for k in room_map.keys()), key=len, reverse=True))
         room_re = re.compile(rf"(?<![A-Za-z0-9_])({room_pat})(?![A-Za-z0-9_])")
-    compiled_terms = [
-        (re.compile(pattern, re.IGNORECASE if pattern.startswith(r"\b") else 0), repl)
-        for pattern, repl in term_list
-    ]
+    compiled_terms = []
+    for pattern, repl in term_list:
+        adapted = _adapt_cjk_word_boundaries(pattern)
+        flags = re.IGNORECASE if (pattern.startswith(r"\b") or bool(re.search(r"[A-Za-z]", adapted))) else 0
+        compiled_terms.append((re.compile(adapted, flags), repl))
     unit_re = None
     unit_lookup: Dict[str, str] = {}
     if unit_map:

@@ -27,6 +27,7 @@
 #include <thread>
 
 #include <unitree/idl/go2/WirelessController_.hpp>
+#include <unitree/idl/hg/BmsState_.hpp>
 #include <unitree/idl/hg/LowState_.hpp>
 #include <unitree/robot/channel/channel_factory.hpp>
 #include <unitree/robot/channel/channel_subscriber.hpp>
@@ -35,6 +36,7 @@
 
 namespace {
 
+using BmsState = unitree_hg::msg::dds_::BmsState_;
 using LowState = unitree_hg::msg::dds_::LowState_;
 using WirelessController = unitree_go::msg::dds_::WirelessController_;
 using unitree::robot::g1::G1ArmActionClient;
@@ -104,6 +106,15 @@ bool parse_json_bool(const std::string& s, const char* key, bool& out) {
   return false;
 }
 
+constexpr uint16_t kRcBtnSelect = (1u << 3);  // Single-press Select: cancel active nav/tour
+constexpr uint16_t kRcBtnF1 = (1u << 6);      // Single-press F1: cancel nav/tour + lock locomotion
+constexpr double kRcShortcutDebounceSec = 0.50;
+
+uint16_t decode_rc_buttons(const std::array<uint8_t, 40>& raw) {
+  if (raw[0] != 0x55 || raw[1] != 0x51) return 0;
+  return static_cast<uint16_t>(raw[2] | (unsigned(raw[3]) << 8));
+}
+
 bool decode_rc_active(const std::array<uint8_t, 40>& raw) {
   if (raw[0] != 0x55 || raw[1] != 0x51) return false;
   unsigned buttons = raw[2] | (unsigned(raw[3]) << 8);
@@ -122,7 +133,13 @@ struct SharedState {
   double tilt_rad = 0.0;
   double rc_override_until = 0.0;
   bool rc_raw_active = false;
+  uint16_t rc_prev_buttons = 0;
+  double rc_last_shortcut_t = -10.0;
+  int rc_cancel_seq = 0;
+  int rc_lock_seq = 0;
   float battery_pct = -1.0f;
+  float battery_voltage = -1.0f;
+  float chassis_temp_c = -1.0f;
 
   // Latest UDP command from 5090
   double last_cmd_t = -1.0;
@@ -157,9 +174,29 @@ int main(int argc, char** argv) {
 
   SharedState st;
 
+  auto handle_rc_buttons_locked = [&st](uint16_t btns, double now) {
+    // Only trigger on clean single-key rising edge so Unitree native combos (L1/L2/R1/R2 + key) are never affected
+    const uint16_t rising = static_cast<uint16_t>(btns & (~st.rc_prev_buttons));
+    st.rc_prev_buttons = btns;
+    if ((now - st.rc_last_shortcut_t) < kRcShortcutDebounceSec) {
+      return;
+    }
+    if (btns == kRcBtnSelect && (rising & kRcBtnSelect)) {
+      st.rc_cancel_seq += 1;
+      st.rc_last_shortcut_t = now;
+      std::fprintf(stderr, "[g1_pc2_vel_bridge] RC shortcut: Select -> cancel nav/tour (seq=%d)\n", st.rc_cancel_seq);
+    } else if (btns == kRcBtnF1 && (rising & kRcBtnF1)) {
+      st.rc_cancel_seq += 1;
+      st.rc_lock_seq += 1;
+      st.rc_last_shortcut_t = now;
+      std::fprintf(stderr, "[g1_pc2_vel_bridge] RC shortcut: F1 -> cancel nav/tour & lock locomotion (cancel=%d, lock=%d)\n",
+                   st.rc_cancel_seq, st.rc_lock_seq);
+    }
+  };
+
   auto low_sub = unitree::robot::ChannelFactory::Instance()->CreateRecvChannel<LowState>(
       "rt/lowstate",
-      [&st](const void* ptr) {
+      [&st, &handle_rc_buttons_locked](const void* ptr) {
         const auto& m = *static_cast<const LowState*>(ptr);
         const double now = steady_sec();
         const auto rpy = m.imu_state().rpy();
@@ -168,6 +205,7 @@ int main(int argc, char** argv) {
           tilt = std::hypot(double(rpy[0]), double(rpy[1]));
         }
         const bool rc_now = decode_rc_active(m.wireless_remote());
+        const uint16_t btns = decode_rc_buttons(m.wireless_remote());
         std::lock_guard<std::mutex> lk(st.mx);
         st.last_low_t = now;
         st.tilt_rad = tilt;
@@ -175,23 +213,57 @@ int main(int argc, char** argv) {
         if (rc_now) {
           st.rc_override_until = std::max(st.rc_override_until, now + kRcCooldownSec);
         }
+        handle_rc_buttons_locked(btns, now);
       },
       1);
 
   auto pad_sub = unitree::robot::ChannelFactory::Instance()->CreateRecvChannel<WirelessController>(
       "rt/wirelesscontroller",
-      [&st](const void* ptr) {
+      [&st, &handle_rc_buttons_locked](const void* ptr) {
         const auto& m = *static_cast<const WirelessController*>(ptr);
-        const bool active = m.keys() != 0 || std::fabs(m.lx()) > 0.01f || std::fabs(m.ly()) > 0.01f ||
+        const uint16_t btns = static_cast<uint16_t>(m.keys());
+        const bool active = btns != 0 || std::fabs(m.lx()) > 0.01f || std::fabs(m.ly()) > 0.01f ||
                             std::fabs(m.rx()) > 0.01f || std::fabs(m.ry()) > 0.01f;
+        const double now = steady_sec();
+        std::lock_guard<std::mutex> lk(st.mx);
         if (active) {
-          const double now = steady_sec();
-          std::lock_guard<std::mutex> lk(st.mx);
           st.rc_raw_active = true;
           st.rc_override_until = std::max(st.rc_override_until, now + kRcCooldownSec);
         }
+        handle_rc_buttons_locked(btns, now);
       },
       1);
+
+  auto on_bms = [&st](const void* ptr) {
+    const auto& m = *static_cast<const BmsState*>(ptr);
+    const float soc = static_cast<float>(m.soc());
+    const auto& bv = m.bmsvoltage();
+    float volt = -1.0f;
+    if (bv[0] > 0) {
+      volt = (bv[0] > 1000) ? (static_cast<float>(bv[0]) / 1000.0f) : static_cast<float>(bv[0]);
+    }
+    const auto& temps = m.temperature();
+    float max_t = -100.0f;
+    for (auto t : temps) {
+      if (t > -40 && t < 150) {
+        max_t = std::max(max_t, static_cast<float>(t));
+      }
+    }
+    std::lock_guard<std::mutex> lk(st.mx);
+    if (soc >= 0.0f && soc <= 100.0f) {
+      st.battery_pct = soc;
+    }
+    if (volt > 0.0f) {
+      st.battery_voltage = volt;
+    }
+    if (max_t > -50.0f) {
+      st.chassis_temp_c = max_t;
+    }
+  };
+  auto bms_lf_sub = unitree::robot::ChannelFactory::Instance()->CreateRecvChannel<BmsState>(
+      "rt/lf/bmsstate", on_bms, 1);
+  auto bms_sub = unitree::robot::ChannelFactory::Instance()->CreateRecvChannel<BmsState>(
+      "rt/bmsstate", on_bms, 1);
 
   LocoClient loco;
   loco.SetTimeout(0.25f);
@@ -365,18 +437,26 @@ int main(int argc, char** argv) {
 
     if (has_peer) {
       int gseq_done = 0, gret = 0;
+      int rc_cseq = 0, rc_lseq = 0;
+      float bat_pct = -1.0f, bat_v = -1.0f, temp_c = -1.0f;
       {
         std::lock_guard<std::mutex> lk(st.mx);
         gseq_done = st.last_gesture_seq;
         gret = st.last_gesture_ret;
+        rc_cseq = st.rc_cancel_seq;
+        rc_lseq = st.rc_lock_seq;
+        bat_pct = st.battery_pct;
+        bat_v = st.battery_voltage;
+        temp_c = st.chassis_temp_c;
       }
-      char rep[320];
+      char rep[448];
       int rlen = std::snprintf(
           rep, sizeof(rep),
-          "{\"rc_override\":%s,\"tilt_deg\":%.2f,\"watchdog_ok\":%s,\"applied_vx\":%.3f,\"applied_wz\":%.3f,"
-          "\"gesture_seq\":%d,\"gesture_ret\":%d,\"battery_pct\":-1}",
-          rc_override ? "true" : "false", tilt_deg, watchdog_ok ? "true" : "false",
-          applied_vx, applied_wz, gseq_done, gret);
+          "{\"rc_override\":%s,\"rc_cancel_seq\":%d,\"rc_lock_seq\":%d,\"tilt_deg\":%.2f,\"watchdog_ok\":%s,"
+          "\"applied_vx\":%.3f,\"applied_wz\":%.3f,\"gesture_seq\":%d,\"gesture_ret\":%d,"
+          "\"battery_pct\":%.1f,\"battery_voltage\":%.2f,\"chassis_temp_c\":%.1f}",
+          rc_override ? "true" : "false", rc_cseq, rc_lseq, tilt_deg, watchdog_ok ? "true" : "false",
+          applied_vx, applied_wz, gseq_done, gret, bat_pct, bat_v, temp_c);
       if (rlen > 0) {
         ::sendto(sock, rep, static_cast<size_t>(rlen), MSG_DONTWAIT,
                  reinterpret_cast<sockaddr*>(&peer), sizeof(peer));

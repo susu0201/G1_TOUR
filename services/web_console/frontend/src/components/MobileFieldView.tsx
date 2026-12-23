@@ -329,7 +329,7 @@ export function MobileFieldView({
                 </div>
               </div>
               <div className="rounded-xl bg-slate-100/80 dark:bg-slate-800/70 px-3 py-2">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">4090 大脑链路</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">5090 大脑链路</div>
                 <div className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5 flex items-center gap-1.5">
                   <span className={`w-1.5 h-1.5 rounded-full ${linkInfo.dotClass}`} />
                   <span>{linkInfo.label}</span>
@@ -442,7 +442,7 @@ export function MobileFieldView({
                 className="py-2 px-2.5 rounded-xl text-xs font-medium bg-slate-100/85 dark:bg-slate-800/75 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center gap-1.5"
               >
                 <Wifi className="w-3.5 h-3.5 text-sky-500" />
-                探测 4090 链路
+                探测 5090 链路
               </button>
 
               <button
@@ -462,7 +462,7 @@ export function MobileFieldView({
                 {isOfflineBrain ? (
                   <>
                     <Sparkles className="w-3.5 h-3.5" />
-                    恢复 4090 大脑
+                    恢复 5090 大脑
                   </>
                 ) : (
                   <>

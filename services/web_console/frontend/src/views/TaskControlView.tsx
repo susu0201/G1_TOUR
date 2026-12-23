@@ -228,7 +228,7 @@ export function TaskControlView({
             [
               ['tour', '导览讲解', Bot, '迎宾、讲解路线、深度问答'],
               ['inspection', '自主巡检', Compass, '按路线多点巡检、站点核查'],
-              ['general', '通用作业', ShieldCheck, '自由交互、微动控制、多视角观察'],
+              ['general', '通用作业', ShieldCheck, '自由交互、微动控制、D435i 视觉观察'],
             ] as const
           ).map(([id, label, Icon, tip]) => (
             <button

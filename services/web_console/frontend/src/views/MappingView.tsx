@@ -498,7 +498,7 @@ export function MappingView({
           <div className="glass-panel rounded-xl px-3 py-2">
             <div className="text-[10.5px] text-slate-500 dark:text-slate-400">雷达硬件规格</div>
             <div className="font-mono text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 mt-1 truncate">
-              E1R · 120°×90° · 35m
+              MID-360 · 360°×59° · 40m
             </div>
           </div>
           <div className="glass-panel rounded-xl px-3 py-2 flex items-center justify-between gap-2">

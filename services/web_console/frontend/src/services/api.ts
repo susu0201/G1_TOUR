@@ -107,7 +107,7 @@ async function fetchJson<T>(
     return (await response.json()) as T;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('请求超时，请检查 4090 链路或局域网连接');
+      throw new Error('请求超时，请检查 5090 链路或局域网连接');
     }
     throw err instanceof Error ? err : new Error('网络通信异常');
   } finally {

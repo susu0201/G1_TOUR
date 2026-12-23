@@ -457,9 +457,9 @@ class G1As2LocalizerNode(Node):
                 try:
                     with self._lock:
                         self._status_msg = f"connecting {self.pc2_host}:{self.pc2_sensor_port}"
-                    sock = socket.create_connection((self.pc2_host, self.pc2_sensor_port), timeout=5.0)
+                    sock = socket.create_connection((self.pc2_host, self.pc2_sensor_port), timeout=8.0)
                     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                    sock.settimeout(5.0)
+                    sock.settimeout(8.0)
                     self.get_logger().info(f"Connected to PC2 sensor stream {self.pc2_host}:{self.pc2_sensor_port}")
 
                     # Drain TCP packets in a dedicated thread so registration never backs up socket
@@ -505,7 +505,7 @@ class G1As2LocalizerNode(Node):
                             self._pending_seed_matrix = None
 
                     while not self._stop_event.is_set():
-                        item = pkt_q.get(timeout=5.0)
+                        item = pkt_q.get(timeout=8.0)
                         if isinstance(item, Exception):
                             raise item
                         warmup_buf.append(item)
@@ -585,7 +585,7 @@ class G1As2LocalizerNode(Node):
                             item = first_pending
                             first_pending = None
                         else:
-                            item = pkt_q.get(timeout=5.0)
+                            item = pkt_q.get(timeout=8.0)
                             if not isinstance(item, Exception):
                                 ring_buf.append(item)
                                 if len(ring_buf) > 120:
@@ -657,10 +657,11 @@ class G1As2LocalizerNode(Node):
 
                     stop_reader.set()
                 except Exception as exc:
-                    self.get_logger().warn(f"AS2 live stream reconnect in 2s ({exc})")
+                    err_desc = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                    self.get_logger().warn(f"AS2 live stream reconnect in 2s ({err_desc})")
                     with self._lock:
                         self._relocalized = False
-                        self._status_msg = f"disconnected:{exc}"
+                        self._status_msg = f"disconnected:{err_desc}"
                 finally:
                     if proc is not None:
                         try:

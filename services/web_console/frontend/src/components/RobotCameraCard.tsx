@@ -30,9 +30,7 @@ interface RobotCameraCardProps {
 }
 
 const CAMERA_LABELS: Array<{ id: CameraSource; label: string }> = [
-  { id: 'rgb_front', label: '前视主摄' },
-  { id: 'rgbd_head', label: '头部俯视' },
-  { id: 'rgb_rear', label: '后置视角' },
+  { id: 'rgb_front', label: 'D435i 前视主摄' },
 ];
 
 const BOX_COLORS = ['#22d3ee', '#34d399', '#f59e0b', '#f472b6', '#a78bfa', '#38bdf8'];
@@ -145,10 +143,8 @@ export function RobotCameraCard({
   const lastFrameIdRef = useRef<string>('');
   const lastChangeMsRef = useRef<number>(0);
 
-  const effectiveTriple = viewLayout === 'triple' && showSourceSelector;
-  const activeSources: CameraSource[] = effectiveTriple
-    ? ['rgb_front', 'rgbd_head', 'rgb_rear']
-    : [cameraSource];
+  const effectiveTriple = false;
+  const activeSources: CameraSource[] = [cameraSource];
   const frame = framesBySource[cameraSource] ?? null;
   const mjpegError = Boolean(mjpegErrors[cameraSource]);
 
@@ -433,12 +429,12 @@ export function RobotCameraCard({
             >
               {yoloEnabled ? `YOLO框 开 (${totalLiveYoloBoxes})` : 'YOLO框 关'}
             </button>
-            {showSourceSelector && (
+            {showSourceSelector && CAMERA_LABELS.length > 1 && (
               <button
                 type="button"
                 data-testid="camera-triple-view-toggle"
                 onClick={() => setViewLayout((v) => (v === 'triple' ? 'single' : 'triple'))}
-                title="切换单视角或三视角（前视主摄 + 头部俯视 + 后置视角）同时预览"
+                title="切换单视角或多视角预览"
                 className={`px-1.5 py-0.5 rounded text-[10px] font-medium border inline-flex items-center gap-1 cursor-pointer ${
                   effectiveTriple
                     ? 'bg-cyan-600 border-cyan-500 text-white'
@@ -446,7 +442,7 @@ export function RobotCameraCard({
                 }`}
               >
                 {effectiveTriple ? <Square className="w-2.5 h-2.5" /> : <Columns3 className="w-2.5 h-2.5" />}
-                <span>{effectiveTriple ? '三视角' : '单视角'}</span>
+                <span>{effectiveTriple ? '多视角' : '单视角'}</span>
               </button>
             )}
             <button
@@ -502,7 +498,7 @@ export function RobotCameraCard({
           </div>
         </div>
 
-        {showSourceSelector && !effectiveTriple && (
+        {showSourceSelector && CAMERA_LABELS.length > 1 && !effectiveTriple && (
           <div className="px-2.5 py-1.5 flex items-center gap-1 border-b border-slate-200/60 dark:border-slate-800/70 bg-slate-50/70 dark:bg-slate-900/50">
             {CAMERA_LABELS.map((cam) => (
               <button
@@ -548,7 +544,7 @@ export function RobotCameraCard({
                     <>
                       <img
                         src={camImgSrc}
-                        alt={`灵犀 X2 ${cam.label}`}
+                        alt={`宇树 G1 ${cam.label}`}
                         className="w-full h-full object-cover"
                         onError={() => {
                           if (camUseMjpeg) {
@@ -595,7 +591,7 @@ export function RobotCameraCard({
                   return (
                     <img
                       src={camImgSrc}
-                      alt="灵犀 X2 头部相机第一视角实时画面"
+                      alt="宇树 G1 D435i 前视相机实时画面"
                       className="w-full h-full object-cover"
                       onError={() => {
                         if (useMjpeg) {
@@ -730,7 +726,7 @@ export function RobotCameraCard({
           >
             <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between text-xs text-slate-200">
               <span className="font-mono">
-                灵犀 X2 {enlargedSource} · {displayFps > 0 ? `${displayFps.toFixed(1)} FPS · ` : ''}
+                宇树 G1 D435i · {displayFps > 0 ? `${displayFps.toFixed(1)} FPS · ` : ''}
                 {enlargedState.camUseMjpeg ? 'MJPEG LIVE' : `${tsText} ${ageText ? `(${ageText})` : ''}`}
                 {yoloEnabled && enlargedYolo?.ok ? ` · YOLO ${enlargedYolo.detections.length} 框` : ''}
               </span>
@@ -746,7 +742,7 @@ export function RobotCameraCard({
             <div className="relative bg-black flex items-center justify-center">
               <img
                 src={enlargedState.camImgSrc}
-                alt="灵犀 X2 头部相机放大实时画面"
+                alt="宇树 G1 D435i 前视相机放大实时画面"
                 className="w-full max-h-[80vh] object-contain bg-black"
               />
               {yoloEnabled && renderYoloSvgOverlay(enlargedYolo, 'contain')}

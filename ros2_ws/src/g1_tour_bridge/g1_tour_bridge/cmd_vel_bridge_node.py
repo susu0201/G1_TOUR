@@ -74,8 +74,12 @@ class G1CmdVelBridgeNode(Node):
         # PC2 UDP link state (live mode)
         self._pc2_connected: bool = self.mode == "sim"
         self._pc2_rc_override: bool = False
+        self._pc2_rc_cancel_seq: int = 0
+        self._pc2_rc_lock_seq: int = 0
         self._pc2_tilt_deg: float = 0.0
         self._pc2_battery_pct: float = 95.0 if self.mode == "sim" else -1.0
+        self._pc2_battery_voltage: float = 51.2 if self.mode == "sim" else -1.0
+        self._pc2_chassis_temp_c: float = 35.0 if self.mode == "sim" else -1.0
         self._pc2_last_rx_mono: float = -1e9
         self._sock: Optional[socket.socket] = None
         if self.mode == "live":
@@ -179,10 +183,18 @@ class G1CmdVelBridgeNode(Node):
                     self._pc2_last_rx_mono = now
                     self._pc2_connected = True
                     self._pc2_rc_override = bool(rep.get("rc_override", False))
+                    if "rc_cancel_seq" in rep:
+                        self._pc2_rc_cancel_seq = int(rep["rc_cancel_seq"])
+                    if "rc_lock_seq" in rep:
+                        self._pc2_rc_lock_seq = int(rep["rc_lock_seq"])
                     if "tilt_deg" in rep:
                         self._pc2_tilt_deg = float(rep["tilt_deg"])
                     if "battery_pct" in rep and float(rep["battery_pct"]) >= 0.0:
                         self._pc2_battery_pct = float(rep["battery_pct"])
+                    if "battery_voltage" in rep and float(rep["battery_voltage"]) > 0.0:
+                        self._pc2_battery_voltage = float(rep["battery_voltage"])
+                    if "chassis_temp_c" in rep and float(rep["chassis_temp_c"]) > -20.0:
+                        self._pc2_chassis_temp_c = float(rep["chassis_temp_c"])
                     if "gesture_seq" in rep:
                         self._pc2_gesture_seq = int(rep["gesture_seq"])
                     if "gesture_ret" in rep:
@@ -285,8 +297,12 @@ class G1CmdVelBridgeNode(Node):
                 "front_obstacle_m": self._front_obstacle_m,
                 "pc2_connected": self._pc2_connected,
                 "rc_override": self._pc2_rc_override,
+                "rc_cancel_seq": self._pc2_rc_cancel_seq,
+                "rc_lock_seq": self._pc2_rc_lock_seq,
                 "tilt_deg": round(self._pc2_tilt_deg, 2),
                 "battery_pct": round(self._pc2_battery_pct, 1),
+                "battery_voltage": round(self._pc2_battery_voltage, 2) if self._pc2_battery_voltage > 0.0 else None,
+                "chassis_temp_c": round(self._pc2_chassis_temp_c, 1) if self._pc2_chassis_temp_c > -20.0 else None,
                 "gesture_seq": self._pc2_gesture_seq,
                 "gesture_ret": self._pc2_gesture_ret,
                 "ts": round(time.time(), 3),

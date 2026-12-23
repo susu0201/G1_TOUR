@@ -1,10 +1,10 @@
 tts_style:
-  preset_id: guide_lively
+  preset_id: voice_alt_warm
   mode: instruct2
-  instruct_text: 用热情开朗、清脆活泼、充满微笑感的欢迎语气说话<|endofprompt|>
-  prompt_wav: /opt/CosyVoice/asset/zero_shot_prompt.wav
+  instruct_text: 用自然亲切、清晰稳重的青年男声展厅导览员语气说话<|endofprompt|>
+  prompt_wav: /home/swf/ROBOT/g1_tour_guide/models/cosyvoice2/male_host_prompt.wav
   zero_shot_prompt_text: 希望你以后能够做的比我还好呦。
-  speed: 1.05
+  speed: 1.02
 tts_presets:
 - id: guide_warm
   label: 亲切导览（默认）
@@ -64,53 +64,75 @@ room_pronunciations:
   '1813': 幺八一三
   '1814': 幺八一四
 term_replacements:
-- - \bRTX\s*4090\b
+- - (?<![A-Za-z0-9])RTX\s*5090(?![A-Za-z0-9])
+  - 五零九零
+- - (?<!\d)5090(?!\d)
+  - 五零九零
+- - (?<![A-Za-z0-9])RTX\s*4090(?![A-Za-z0-9])
   - 四零九零
 - - (?<!\d)4090(?!\d)
   - 四零九零
-- - \b18[Ff]\b
+- - (?<![A-Za-z0-9])18[Ff](?![A-Za-z0-9])
   - 十八层
-- - \bFPS\b
+- - (?<![A-Za-z0-9])Unitree\s*G1(?![A-Za-z0-9])
+  - 宇树G一
+- - (?<![A-Za-z0-9])Unitree(?![A-Za-z0-9])
+  - 宇树
+- - (?<![A-Za-z0-9])G1(?![A-Za-z0-9])
+  - G一
+- - (?<![A-Za-z0-9])5G(?![A-Za-z0-9])
+  - 五G
+- - (?<![A-Za-z0-9])D435i(?![A-Za-z0-9])
+  - D四三五i
+- - (?<![A-Za-z0-9])MID-?360\s*激光雷达
+  - 三六零激光雷达
+- - (?<![A-Za-z0-9])MID-?360(?![A-Za-z0-9])
+  - 三六零激光雷达
+- - (?<![A-Za-z0-9])Nav2\s*导航
+  - 导航二
+- - (?<![A-Za-z0-9])Nav2(?![A-Za-z0-9])
+  - 导航二
+- - (?<![A-Za-z])FPS(?![A-Za-z0-9])
   - 帧每秒
-- - (?<![A-Za-z])rad/s\b
+- - (?<![A-Za-z])rad/s(?![A-Za-z0-9])
   - 弧度每秒
-- - (?<![A-Za-z])m/s\b
+- - (?<![A-Za-z])m/s(?![A-Za-z0-9])
   - 米每秒
-- - (?<![A-Za-z])km/h\b
+- - (?<![A-Za-z])km/h(?![A-Za-z0-9])
   - 公里每小时
-- - \bWi-?Fi\b
+- - (?<![A-Za-z0-9])Wi-?Fi(?![A-Za-z0-9])
   - 无线网
-- - \bRGB-?D\b
+- - (?<![A-Za-z0-9])RGB-?D(?![A-Za-z0-9])
   - 深度视觉
-- - \bRGB\b
+- - (?<![A-Za-z0-9])RGB(?![A-Za-z0-9])
   - 彩色视觉
-- - \bLiDAR\b
+- - (?<![A-Za-z0-9])LiDAR(?![A-Za-z0-9])
   - 激光雷达
-- - \bROS\s*2\b
+- - (?<![A-Za-z0-9])ROS\s*2(?![A-Za-z0-9])
   - 罗斯二
-- - \bROS2\b
+- - (?<![A-Za-z0-9])ROS2(?![A-Za-z0-9])
   - 罗斯二
-- - \bTTS\b
+- - (?<![A-Za-z0-9])TTS(?![A-Za-z0-9])
   - 语音合成
-- - \bASR\b
+- - (?<![A-Za-z0-9])ASR(?![A-Za-z0-9])
   - 语音识别
-- - \bVLM\b
+- - (?<![A-Za-z0-9])VLM(?![A-Za-z0-9])
   - 视觉大模型
-- - \bLLM\b
+- - (?<![A-Za-z0-9])LLM(?![A-Za-z0-9])
   - 大语言模型
-- - \bRAG\b
+- - (?<![A-Za-z0-9])RAG(?![A-Za-z0-9])
   - 知识库检索
-- - \bGPU\b
+- - (?<![A-Za-z0-9])GPU(?![A-Za-z0-9])
   - 显卡
-- - \bVRAM\b
+- - (?<![A-Za-z0-9])VRAM(?![A-Za-z0-9])
   - 显存
-- - \bTTFT\b
+- - (?<![A-Za-z0-9])TTFT(?![A-Za-z0-9])
   - 首字延迟
-- - \bPOI\b
+- - (?<![A-Za-z0-9])POI(?![A-Za-z0-9])
   - 点位
-- - \bE-?STOP\b
+- - (?<![A-Za-z0-9])E-?STOP(?![A-Za-z0-9])
   - 急停
-- - \b1v1\b
+- - (?<![A-Za-z0-9])1v1(?![A-Za-z0-9])
   - 一对一
 unit_suffixes:
   GB: G
