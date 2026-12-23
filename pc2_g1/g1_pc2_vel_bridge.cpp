@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
         const double now = steady_sec();
         const bool rc_ov = st.rc_raw_active || (now < st.rc_override_until);
         const bool tilt_ok = (st.tilt_rad <= kMaxTiltRad);
-        if (st.pending_gesture_seq > st.last_gesture_seq &&
+        if (st.pending_gesture_seq > 0 && st.pending_gesture_seq != st.last_gesture_seq &&
             (st.pending_gesture_id >= 0 || !st.pending_gesture_name.empty())) {
           gid = st.pending_gesture_id;
           gname = st.pending_gesture_name;
@@ -304,7 +304,8 @@ int main(int argc, char** argv) {
       st.cmd_wz = wz;
       st.cmd_enable = en;
       st.cmd_estop = es;
-      if ((has_gid || (has_gname && !gname.empty())) && has_gseq && static_cast<int>(gseq_d) > st.pending_gesture_seq) {
+      if ((has_gid || (has_gname && !gname.empty())) && has_gseq && static_cast<int>(gseq_d) > 0 &&
+          static_cast<int>(gseq_d) != st.pending_gesture_seq) {
         st.pending_gesture_id = has_gid ? static_cast<int>(gid_d) : -1;
         st.pending_gesture_name = has_gname ? gname : "";
         st.pending_gesture_seq = static_cast<int>(gseq_d);
