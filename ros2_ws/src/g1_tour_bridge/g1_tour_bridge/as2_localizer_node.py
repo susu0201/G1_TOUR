@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist
+from nav2_msgs.srv import ClearEntireCostmap
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -153,6 +154,8 @@ class G1As2LocalizerNode(Node):
         self._obs_cloud_pub = self.create_publisher(PointCloud2, "/g1/obstacles_cloud", be_qos)
         self._world_cloud_pub = self.create_publisher(PointCloud2, "/cloud_registered", be_qos)
         self._front_obs_pub = self.create_publisher(Float32, "/g1/front_obstacle_m", 10)
+        self._clear_local_cli = self.create_client(ClearEntireCostmap, "/local_costmap/clear_entirely_local_costmap")
+        self._clear_global_cli = self.create_client(ClearEntireCostmap, "/global_costmap/clear_entirely_global_costmap")
 
         self.create_subscription(PoseWithCovarianceStamped, "/initialpose", self._on_initialpose, 5)
         self.create_subscription(String, "/slam/load_prior_map", self._on_load_prior_map, 5)
@@ -508,8 +511,7 @@ class G1As2LocalizerNode(Node):
                         warmup_buf.append(item)
                         if len(warmup_buf) > 120:
                             warmup_buf = warmup_buf[-110:]
-                        # Always keep publishing live obstacle cloud even during reloc warmup
-                        self._publish_obstacles_from_livox(item[4], None)
+                        # Do NOT publish /g1/obstacles_cloud during unlocalized warmup (prevents ghost walls in costmap)
 
                         with self._lock:
                             if self._pending_seed_matrix is not None:
@@ -626,7 +628,9 @@ class G1As2LocalizerNode(Node):
                             or (hit_ratio >= 0.70 and matched_cnt >= 120)
                         )
                         now_mono = time.monotonic()
+                        became_localized = False
                         with self._lock:
+                            was_reloc = self._relocalized
                             self._pose_x = bx
                             self._pose_y = by
                             self._pose_z = bz
@@ -639,12 +643,17 @@ class G1As2LocalizerNode(Node):
                             self._relocalized = good
                             if good:
                                 self._last_tracker_mono = now_mono
+                                if not was_reloc:
+                                    became_localized = True
                             self._inlier_ratio = hit_ratio
                             self._rmse_m = max(0.01, (1.0 - hit_ratio) * 0.12)
                             self._matched = matched_cnt
                             self._status_msg = "tracking" if good else f"weak(state={state_code},hit={hit_ratio:.2f})"
 
-                        self._publish_obstacles_from_livox(pts, m_livox if good else None)
+                        if became_localized:
+                            self._request_costmap_clear()
+                        if good:
+                            self._publish_obstacles_from_livox(pts, m_livox)
 
                     stop_reader.set()
                 except Exception as exc:
@@ -666,9 +675,19 @@ class G1As2LocalizerNode(Node):
                             pass
                 self._stop_event.wait(2.0)
 
+    def _request_costmap_clear(self) -> None:
+        req = ClearEntireCostmap.Request()
+        for name, cli in (("local", self._clear_local_cli), ("global", self._clear_global_cli)):
+            try:
+                if cli.service_is_ready():
+                    cli.call_async(req)
+            except Exception as exc:
+                self.get_logger().warn(f"Clear {name} costmap call failed: {exc}")
+        self.get_logger().info("Requested Nav2 local+global costmap clear after AS2 relocalization")
+
     def _publish_obstacles_from_livox(self, pts_livox: np.ndarray, m_livox: Optional[np.ndarray]) -> None:
         stamp = self.get_clock().now().to_msg()
-        obs_base, front_m = livox_points_to_base_obstacles(pts_livox)
+        obs_base, front_m = livox_points_to_base_obstacles(pts_livox, map_livox=m_livox)
         self._obs_cloud_pub.publish(_make_pointcloud2(stamp, "base_link", obs_base))
         self._front_obs_pub.publish(Float32(data=float(front_m) if front_m is not None else -1.0))
 

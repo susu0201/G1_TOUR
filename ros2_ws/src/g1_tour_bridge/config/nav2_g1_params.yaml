@@ -35,8 +35,8 @@ controller_server:
     general_goal_checker:
       stateful: true
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.30
-      yaw_goal_tolerance: 0.30
+      xy_goal_tolerance: 0.38
+      yaw_goal_tolerance: 0.35
 
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
@@ -204,15 +204,15 @@ local_costmap:
         observation_sources: g1_mid360_cloud
         g1_mid360_cloud:
           topic: /g1/obstacles_cloud
-          max_obstacle_height: 1.70
-          min_obstacle_height: 0.12
+          max_obstacle_height: 1.65
+          min_obstacle_height: 0.24
           clearing: true
           marking: true
           data_type: "PointCloud2"
-          raytrace_max_range: 5.0
-          raytrace_min_range: 0.35
-          obstacle_max_range: 4.5
-          obstacle_min_range: 0.35
+          raytrace_max_range: 10.0
+          raytrace_min_range: 0.38
+          obstacle_max_range: 3.8
+          obstacle_min_range: 0.38
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.5
@@ -240,15 +240,15 @@ global_costmap:
         observation_sources: g1_mid360_cloud
         g1_mid360_cloud:
           topic: /g1/obstacles_cloud
-          max_obstacle_height: 1.70
-          min_obstacle_height: 0.12
+          max_obstacle_height: 1.65
+          min_obstacle_height: 0.24
           clearing: true
           marking: true
           data_type: "PointCloud2"
-          raytrace_max_range: 5.0
-          raytrace_min_range: 0.35
-          obstacle_max_range: 4.5
-          obstacle_min_range: 0.35
+          raytrace_max_range: 10.0
+          raytrace_min_range: 0.38
+          obstacle_max_range: 3.8
+          obstacle_min_range: 0.38
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.5

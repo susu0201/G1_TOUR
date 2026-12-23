@@ -71,42 +71,55 @@ def quat_from_rpy(roll: float, pitch: float, yaw: float) -> Tuple[float, float, 
 def livox_points_to_base_obstacles(
     pts_livox: np.ndarray,
     *,
+    map_livox: Optional[np.ndarray] = None,
     waist_q: Sequence[float] = (0.0, 0.0, 0.0),
-    min_height_m: float = 0.14,
-    max_height_m: float = 1.70,
-    min_range_m: float = 0.36,
-    max_range_m: float = 5.0,
-    max_points: int = 1800,
+    min_height_m: float = 0.24,
+    max_height_m: float = 1.65,
+    min_range_m: float = 0.38,
+    max_range_m: float = 10.0,
+    max_points: int = 2400,
 ) -> Tuple[np.ndarray, Optional[float]]:
-    """Transform MID-360 points into upright ground-referenced base_link frame & compute front clearance.
+    """Transform MID-360 points into gravity-leveled ground-referenced base_link frame.
 
-    Returns:
-      obs_pts: (N, 3) float32 array in base_link (z=0 at floor) for Nav2 VoxelLayer/ObstacleLayer
-      front_m: 10th-percentile forward obstacle distance in corridor (or None if clear)
+    When map_livox (4x4 T_map_livox from AS2) is provided, uses the exact 6-DoF gravity-aligned
+    pose and AS2 ground plane so walking pitch/roll sway NEVER leaks floor points into Nav2 costmaps.
+    Keeps wall points up to max_range_m (10m) so Nav2 raytrace_max_range continuously clears empty space.
     """
     if pts_livox is None or len(pts_livox) == 0:
         return np.empty((0, 3), dtype=np.float32), None
-    pts = np.asarray(pts_livox[:, :3], dtype=np.float32)
+    pts = np.asarray(pts_livox[:, :3], dtype=np.float64)
     finite = np.isfinite(pts[:, 0]) & np.isfinite(pts[:, 1]) & np.isfinite(pts[:, 2])
     pts = pts[finite]
     if len(pts) == 0:
         return np.empty((0, 3), dtype=np.float32), None
 
-    t_pl = T_PELVIS_LIVOX_NOMINAL if tuple(waist_q) == (0.0, 0.0, 0.0) else pelvis_from_livox(waist_q)
-    r_pl = t_pl[:3, :3].astype(np.float32)
-    p_pl = t_pl[:3, 3].astype(np.float32)
-
-    # Transform to pelvis frame, then shift Z by +PELVIS_GROUND_Z_M so z=0 is the floor
-    base = pts @ r_pl.T + p_pl
-    base[:, 2] += PELVIS_GROUND_Z_M
+    if map_livox is not None:
+        m = np.asarray(map_livox, dtype=np.float64)
+        p_map = pts @ m[:3, :3].T + m[:3, 3]
+        bx, by, _bz, _br, _bp, byaw = map_pelvis_from_map_livox(m, waist_q=waist_q)
+        a, b, c = AS2_GROUND_PLANE
+        z_floor = a * p_map[:, 0] + b * p_map[:, 1] + c
+        dx = p_map[:, 0] - bx
+        dy = p_map[:, 1] - by
+        cy, sy = math.cos(byaw), math.sin(byaw)
+        base = np.empty((len(pts), 3), dtype=np.float32)
+        base[:, 0] = (dx * cy + dy * sy).astype(np.float32)
+        base[:, 1] = (-dx * sy + dy * cy).astype(np.float32)
+        base[:, 2] = (p_map[:, 2] - z_floor).astype(np.float32)
+    else:
+        t_pl = T_PELVIS_LIVOX_NOMINAL if tuple(waist_q) == (0.0, 0.0, 0.0) else pelvis_from_livox(waist_q)
+        r_pl = t_pl[:3, :3].astype(np.float32)
+        p_pl = t_pl[:3, 3].astype(np.float32)
+        base = pts.astype(np.float32) @ r_pl.T + p_pl
+        base[:, 2] += PELVIS_GROUND_Z_M
 
     # Exclude G1 torso/head/arms/feet self-return box & blind near sphere
     r2_xy = base[:, 0] ** 2 + base[:, 1] ** 2
     in_body = (
-        (base[:, 0] >= -0.34)
-        & (base[:, 0] <= 0.34)
-        & (np.abs(base[:, 1]) <= 0.34)
-        & (base[:, 2] <= 1.55)
+        (base[:, 0] >= -0.36)
+        & (base[:, 0] <= 0.36)
+        & (np.abs(base[:, 1]) <= 0.36)
+        & (base[:, 2] <= 1.60)
     )
     keep = (
         (~in_body)
@@ -121,10 +134,10 @@ def livox_points_to_base_obstacles(
     front_m: Optional[float] = None
     if len(obs) >= 8:
         fwd = (
-            (obs[:, 0] >= 0.32)
+            (obs[:, 0] >= 0.34)
             & (obs[:, 0] <= 2.20)
             & (np.abs(obs[:, 1]) <= 0.32)
-            & (obs[:, 2] >= 0.16)
+            & (obs[:, 2] >= 0.24)
             & (obs[:, 2] <= 1.55)
         )
         xs = obs[fwd, 0]
