@@ -25,7 +25,7 @@ _RESUME_PHRASES = frozenset({"继续", "继续走", "恢复", "恢复导航", "�
 
 def _strip_politeness(text: str) -> str:
     s = re.sub(r"[\s，,。！!~～]+", "", str(text or "").strip())
-    s = re.sub(r"^(?:请|麻烦|帮我|给我|你|小智|灵犀|机器人)+", "", s)
+    s = re.sub(r"^(?:请|麻烦|帮我|给我|你|小宇|宇树|G1|g1|小智|灵犀|机器人)+", "", s)
     s = re.sub(r"(?:吧|啊|呀|哦|哈|谢谢|好吗|行吗)+$", "", s)
     return s.strip()
 

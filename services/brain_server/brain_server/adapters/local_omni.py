@@ -342,22 +342,21 @@ class LocalOmniAdapter(OmniBrainAdapter):
         frames_list = list(frames or [])
 
         sg_ref = getattr(getattr(self, "rag_engine", None), "scene_graph", None)
-        if not frames_list:
-            fp = try_fast_path_control(request, scene_graph=sg_ref)
-            if fp is not None:
-                fp_calls, fp_reply = fp
-                if on_text_delta is not None and fp_reply:
-                    await on_text_delta(fp_reply)
-                return BrainResponse(
-                    reply_text=fp_reply,
-                    backend_name=self.backend_name,
-                    grounded=True,
-                    confidence=0.96,
-                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                    citations=[],
-                    tool_calls=fp_calls,
-                    metadata={"fast_path": True, "profile": active_profile_snap},
-                )
+        fp = try_fast_path_control(request, scene_graph=sg_ref)
+        if fp is not None:
+            fp_calls, fp_reply = fp
+            if on_text_delta is not None and fp_reply:
+                await on_text_delta(fp_reply)
+            return BrainResponse(
+                reply_text=fp_reply,
+                backend_name=self.backend_name,
+                grounded=True,
+                confidence=0.96,
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                citations=[],
+                tool_calls=fp_calls,
+                metadata={"fast_path": True, "profile": active_profile_snap},
+            )
 
         visual_poi_hints: List[Dict[str, Any]] = []
         valid_frames = [f for f in frames_list if f.image_b64 and not f.image_b64.startswith("[")]

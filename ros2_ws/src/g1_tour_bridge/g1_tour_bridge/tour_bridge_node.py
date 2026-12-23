@@ -41,53 +41,125 @@ def _yaw_from_quat(x: float, y: float, z: float, w: float) -> float:
 
 # Verified Unitree G1 EDU built-in firmware arm gesture IDs (GetActionList api_id=7107)
 G1_GESTURE_ID_MAP: Dict[str, int] = {
-    "wave_welcome": 25,       # wave_under_head
+    "turn_back_wave": 1,
+    "turn_wave": 1,
+    "blow_kiss_both": 11,
+    "blow_kiss_with_both_hands": 11,
+    "flying_kiss": 11,
+    "blow_kiss": 11,
+    "kiss": 11,
+    "blow_kiss_left": 12,
+    "blow_kiss_with_left_hand": 12,
+    "blow_kiss_right": 13,
+    "blow_kiss_with_right_hand": 13,
+    "both_hands_up": 15,
+    "hands_up": 15,
+    "raise_both_hands": 15,
+    "clamp": 17,
+    "fist_salute": 17,
+    "salute": 17,
+    "baoquan": 17,
+    "high_five": 18,
+    "highfive": 18,
+    "clap": 18,
+    "applause": 18,
+    "hug": 19,
+    "embrace": 19,
+    "heart": 20,
+    "make_heart": 20,
+    "make_heart_with_both_hands": 20,
+    "love": 20,
+    "heart_right": 21,
+    "heart_single": 21,
+    "make_heart_with_right_hand": 21,
+    "refuse": 22,
+    "reject": 22,
+    "no": 22,
+    "right_hand_up": 23,
+    "raise_hand": 23,
+    "hand_up": 23,
+    "ultraman_ray": 24,
+    "ultraman": 24,
+    "beam": 24,
+    "wave_welcome": 25,
     "wave": 25,
+    "wave_hand": 25,
+    "wave_under_head": 25,
     "hello": 25,
     "greet": 25,
     "welcome": 25,
-    "wave_high": 26,          # wave_above_head
+    "wave_high": 26,
+    "wave_above_head": 26,
     "goodbye": 26,
     "bye": 26,
-    "turn_back_wave": 1,
-    "shake_hand": 27,         # shake_hand
+    "farewell": 26,
+    "shake_hand": 27,
     "handshake": 27,
-    "high_five": 18,          # high_five
-    "present": 34,            # both_hands_up_deviate_right (ideal tour presenting)
+    "shake_hands": 27,
+    "box_left_win": 28,
+    "box_left_hand_win": 28,
+    "box_right_win": 29,
+    "box_right_hand_win": 29,
+    "box_both_win": 30,
+    "box_both_hand_win": 30,
+    "victory": 30,
+    "cheer": 30,
+    "right_hand_on_heart": 33,
+    "thanks": 33,
+    "sincere": 33,
+    "bow_farewell": 33,
+    "bow": 33,
+    "present_right_open": 34,
+    "both_hands_up_deviate_right": 34,
+    "present": 34,
     "introduce": 34,
     "explain": 34,
     "speak": 34,
     "guide": 34,
     "point_right": 34,
-    "right_hand_up": 23,
-    "raise_hand": 23,
-    "heart": 20,              # make_heart_both_hands
-    "make_heart": 20,
-    "heart_single": 21,       # make_heart_single_hand
-    "clap": 17,               # clap
-    "applause": 17,
-    "hug": 19,                # hug
-    "thanks": 33,             # right_hand_on_heart
-    "sincere": 33,
-    "release": 99,            # release_arm (return to neutral)
+    "forward_push": 36,
+    "push": 36,
+    "release_arm": 99,
+    "release": 99,
     "reset": 99,
     "neutral": 99,
     "stop_gesture": 99,
 }
 
+# Verified Unitree G1 EDU built-in named performances (ExecuteAction(name), duration_s)
+G1_CUSTOM_ACTION_MAP: Dict[str, Tuple[str, float]] = {
+    "waist_drum_dance": ("Waist_Drum_Dance", 10.5),
+    "dance": ("Waist_Drum_Dance", 10.5),
+    "dance_1": ("Waist_Drum_Dance", 10.5),
+    "scratch_head": ("Scratch_head", 9.0),
+    "spin_discs": ("Spin_discs", 8.0),
+    "dj": ("Spin_discs", 8.0),
+    "throw_money": ("Throw_money", 9.0),
+}
 
-def _resolve_g1_gesture_id(name_or_id: str) -> Optional[int]:
-    raw = str(name_or_id or "").strip().lower()
-    if not raw:
-        return None
-    if raw in G1_GESTURE_ID_MAP:
-        return G1_GESTURE_ID_MAP[raw]
-    if raw.isdigit():
-        return int(raw)
+
+def _resolve_g1_gesture(name_or_id: str) -> Tuple[Optional[int], str, float]:
+    """Return (numeric_id_or_None, custom_action_name, auto_release_delay_s)."""
+    raw = str(name_or_id or "").strip()
+    low = raw.lower()
+    if not low:
+        return None, "", 0.0
+    if low in G1_CUSTOM_ACTION_MAP:
+        cname, dur = G1_CUSTOM_ACTION_MAP[low]
+        return None, cname, dur
+    if low in G1_GESTURE_ID_MAP:
+        gid = G1_GESTURE_ID_MAP[low]
+        return gid, "", (0.0 if gid == 99 else 4.5)
+    if low.isdigit():
+        gid = int(low)
+        return gid, "", (0.0 if gid == 99 else 4.5)
+    for k, (cname, dur) in G1_CUSTOM_ACTION_MAP.items():
+        if k in low:
+            return None, cname, dur
     for k, v in G1_GESTURE_ID_MAP.items():
-        if k in raw:
-            return v
-    return 34
+        if k in low:
+            return v, "", (0.0 if v == 99 else 4.5)
+    return None, "", 0.0
 
 
 def _http_json(url: str, payload: Optional[Dict[str, Any]] = None, timeout_s: float = 4.0) -> Optional[Dict[str, Any]]:
@@ -354,28 +426,35 @@ class G1TourBridgeNode(Node):
         except Exception as exc:
             self.get_logger().warn(f"Vision preview proxy (:8095) not started: {exc}")
 
-    def _dispatch_gesture(self, name_or_id: str, auto_release_s: float = 4.5) -> Tuple[bool, str]:
-        gid = _resolve_g1_gesture_id(name_or_id)
-        if gid is None:
-            return False, f"未识别的手势: {name_or_id}"
+    def _dispatch_gesture(self, name_or_id: str, auto_release_s: Optional[float] = None) -> Tuple[bool, str]:
+        gid, custom_name, default_release_s = _resolve_g1_gesture(name_or_id)
+        if gid is None and not custom_name:
+            return False, f"宇树 G1 不支持该手势: {name_or_id}"
+        eff_release = default_release_s if auto_release_s is None else float(auto_release_s)
         with self._lock:
             if self._estop:
                 return False, "急停激活中，禁止执行手势"
             if not self._enable_gestures:
-                return False, f"手势已锁定（请先在控制台解锁手势，目标动作 {name_or_id} -> id={gid}）"
+                target_desc = custom_name or f"id={gid}"
+                return False, f"手势已锁定（请先在控制台解锁手势，目标动作 {name_or_id} -> {target_desc}）"
             self._gesture_seq += 1
             seq = self._gesture_seq
             self._last_gesture_name = str(name_or_id)
-            self._last_gesture_id = gid
+            self._last_gesture_id = gid if gid is not None else -1
             self._last_gesture_mono = time.monotonic()
             self._last_gesture_wall_ts = time.time()
-            self._last_gesture_status = f"sent:{name_or_id}(id={gid},seq={seq})"
+            target_desc = custom_name or f"id={gid}"
+            self._last_gesture_status = f"sent:{name_or_id}({target_desc},seq={seq})"
             if self._release_timer is not None:
                 self._release_timer.cancel()
                 self._release_timer = None
-        payload = {"gesture_id": gid, "seq": seq, "name": str(name_or_id)}
+        payload: Dict[str, Any] = {"seq": seq, "name": str(name_or_id)}
+        if custom_name:
+            payload["gesture_name"] = custom_name
+        elif gid is not None:
+            payload["gesture_id"] = gid
         self._gesture_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
-        if gid != 99 and auto_release_s > 0.0:
+        if gid != 99 and eff_release > 0.0:
             def _release() -> None:
                 with self._lock:
                     if not self._enable_gestures or self._estop or self._gesture_seq != seq:
@@ -384,12 +463,12 @@ class G1TourBridgeNode(Node):
                     rseq = self._gesture_seq
                     self._last_gesture_status = f"auto_release(id=99,seq={rseq})"
                 self._gesture_pub.publish(String(data=json.dumps({"gesture_id": 99, "seq": rseq, "name": "release"})))
-            t = threading.Timer(auto_release_s, _release)
+            t = threading.Timer(eff_release, _release)
             t.daemon = True
             with self._lock:
                 self._release_timer = t
             t.start()
-        return True, f"已下发 G1 手势 {name_or_id} (id={gid})"
+        return True, f"已下发 G1 动作 {name_or_id} ({target_desc})"
 
     def _run_tour_stop_narration(self, stop_info: Dict[str, Any], tour_gen: int) -> None:
         """Upon arriving at a tour stop, narrate via brain_server -> G1 speaker, then advance."""

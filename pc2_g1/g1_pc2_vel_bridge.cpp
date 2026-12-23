@@ -73,6 +73,20 @@ bool parse_json_double(const std::string& s, const char* key, double& out) {
   return true;
 }
 
+bool parse_json_string(const std::string& s, const char* key, std::string& out) {
+  std::string pat = std::string("\"") + key + "\":";
+  auto pos = s.find(pat);
+  if (pos == std::string::npos) return false;
+  pos += pat.size();
+  while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t')) ++pos;
+  if (pos >= s.size() || s[pos] != '"') return false;
+  ++pos;
+  auto end = s.find('"', pos);
+  if (end == std::string::npos) return false;
+  out = s.substr(pos, end - pos);
+  return true;
+}
+
 bool parse_json_bool(const std::string& s, const char* key, bool& out) {
   std::string pat = std::string("\"") + key + "\":";
   auto pos = s.find(pat);
@@ -122,6 +136,7 @@ struct SharedState {
 
   // Arm gesture command state
   int pending_gesture_id = -1;
+  std::string pending_gesture_name;
   int pending_gesture_seq = 0;
   int last_gesture_seq = 0;
   int last_gesture_ret = 0;
@@ -183,13 +198,14 @@ int main(int argc, char** argv) {
   loco.Init();
 
   G1ArmActionClient arm;
-  arm.SetTimeout(2.0f);
+  arm.SetTimeout(6.0f);
   arm.Init();
 
   std::mutex arm_mx;
   std::thread arm_worker([&]() {
     while (g_running.load()) {
       int gid = -1;
+      std::string gname;
       int gseq = 0;
       bool can_run = false;
       {
@@ -197,21 +213,31 @@ int main(int argc, char** argv) {
         const double now = steady_sec();
         const bool rc_ov = st.rc_raw_active || (now < st.rc_override_until);
         const bool tilt_ok = (st.tilt_rad <= kMaxTiltRad);
-        if (st.pending_gesture_seq > st.last_gesture_seq && st.pending_gesture_id >= 0) {
+        if (st.pending_gesture_seq > st.last_gesture_seq &&
+            (st.pending_gesture_id >= 0 || !st.pending_gesture_name.empty())) {
           gid = st.pending_gesture_id;
+          gname = st.pending_gesture_name;
           gseq = st.pending_gesture_seq;
           st.last_gesture_seq = gseq;
           can_run = (!st.cmd_estop) && (!rc_ov) && tilt_ok;
         }
       }
-      if (gid >= 0) {
+      if (gid >= 0 || !gname.empty()) {
         int32_t ret = -1;
         if (can_run) {
           std::lock_guard<std::mutex> alk(arm_mx);
-          ret = arm.ExecuteAction(gid);
-          std::fprintf(stderr, "[g1_pc2_vel_bridge] ExecuteAction(id=%d, seq=%d) -> ret=%d\n", gid, gseq, ret);
+          if (!gname.empty()) {
+            ret = arm.ExecuteAction(gname);
+            std::fprintf(stderr, "[g1_pc2_vel_bridge] ExecuteAction(name=%s, seq=%d) -> ret=%d\n",
+                         gname.c_str(), gseq, ret);
+          } else {
+            ret = arm.ExecuteAction(gid);
+            std::fprintf(stderr, "[g1_pc2_vel_bridge] ExecuteAction(id=%d, seq=%d) -> ret=%d\n",
+                         gid, gseq, ret);
+          }
         } else {
-          std::fprintf(stderr, "[g1_pc2_vel_bridge] Gesture id=%d blocked by safety gate (estop/rc/tilt)\n", gid);
+          std::fprintf(stderr, "[g1_pc2_vel_bridge] Gesture id=%d name=%s blocked by safety gate\n",
+                       gid, gname.c_str());
         }
         std::lock_guard<std::mutex> lk(st.mx);
         st.last_gesture_ret = ret;
@@ -261,6 +287,7 @@ int main(int argc, char** argv) {
       std::string s(buf, static_cast<size_t>(n));
       double vx = 0.0, vy = 0.0, wz = 0.0;
       double gid_d = -1.0, gseq_d = 0.0;
+      std::string gname;
       bool en = false, es = true;
       parse_json_double(s, "vx", vx);
       parse_json_double(s, "vy", vy);
@@ -268,6 +295,7 @@ int main(int argc, char** argv) {
       parse_json_bool(s, "enable", en);
       parse_json_bool(s, "estop", es);
       bool has_gid = parse_json_double(s, "gesture_id", gid_d);
+      bool has_gname = parse_json_string(s, "gesture_name", gname);
       bool has_gseq = parse_json_double(s, "gesture_seq", gseq_d);
       const double now = steady_sec();
       std::lock_guard<std::mutex> lk(st.mx);
@@ -276,8 +304,9 @@ int main(int argc, char** argv) {
       st.cmd_wz = wz;
       st.cmd_enable = en;
       st.cmd_estop = es;
-      if (has_gid && has_gseq && static_cast<int>(gseq_d) > st.pending_gesture_seq) {
-        st.pending_gesture_id = static_cast<int>(gid_d);
+      if ((has_gid || (has_gname && !gname.empty())) && has_gseq && static_cast<int>(gseq_d) > st.pending_gesture_seq) {
+        st.pending_gesture_id = has_gid ? static_cast<int>(gid_d) : -1;
+        st.pending_gesture_name = has_gname ? gname : "";
         st.pending_gesture_seq = static_cast<int>(gseq_d);
       }
       st.last_cmd_t = now;

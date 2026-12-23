@@ -62,6 +62,7 @@ class G1CmdVelBridgeNode(Node):
         self._loc_valid_last_mono: float = time.monotonic() if self.mode == "sim" else -1e9
         self._teleop_active: bool = False
         self._gesture_id: int = -1
+        self._gesture_name: str = ""
         self._gesture_seq: int = 0
         self._pc2_gesture_seq: int = 0
         self._pc2_gesture_ret: int = 0
@@ -132,9 +133,10 @@ class G1CmdVelBridgeNode(Node):
     def _on_gesture_cmd(self, msg: String) -> None:
         try:
             data = json.loads(str(msg.data or "{}"))
-            if not isinstance(data, dict) or "gesture_id" not in data:
+            if not isinstance(data, dict) or ("gesture_id" not in data and not data.get("gesture_name")):
                 return
-            gid = int(data["gesture_id"])
+            gid = int(data.get("gesture_id", -1))
+            gname = str(data.get("gesture_name") or "").strip()
             gseq = int(data.get("seq") or 0)
             with self._lock:
                 if self._estop or not self._enable_gestures:
@@ -142,8 +144,9 @@ class G1CmdVelBridgeNode(Node):
                 if gseq <= self._gesture_seq:
                     gseq = self._gesture_seq + 1
                 self._gesture_id = gid
+                self._gesture_name = gname
                 self._gesture_seq = gseq
-            self.get_logger().info(f"Queued G1 arm gesture id={gid} (seq={gseq}, name={data.get('name', '')})")
+            self.get_logger().info(f"Queued G1 arm gesture id={gid} name={gname or data.get('name', '')} (seq={gseq})")
         except Exception:
             return
 
@@ -238,8 +241,10 @@ class G1CmdVelBridgeNode(Node):
             seq = self._seq
             enable = self._enable_locomotion and not self._estop
             estop = self._estop
-            gid = self._gesture_id if (self._enable_gestures and not self._estop) else -1
-            gseq = self._gesture_seq if gid >= 0 else 0
+            allow_g = self._enable_gestures and not self._estop
+            gid = self._gesture_id if allow_g else -1
+            gname = self._gesture_name if allow_g else ""
+            gseq = self._gesture_seq if (gid >= 0 or gname) else 0
 
         out = Twist()
         out.linear.x = vx
@@ -257,8 +262,11 @@ class G1CmdVelBridgeNode(Node):
                 "estop": bool(estop),
                 "ts": round(time.time(), 3),
             }
-            if gid >= 0 and gseq > 0:
-                pkt_dict["gesture_id"] = gid
+            if gseq > 0 and (gid >= 0 or gname):
+                if gid >= 0:
+                    pkt_dict["gesture_id"] = gid
+                if gname:
+                    pkt_dict["gesture_name"] = gname
                 pkt_dict["gesture_seq"] = gseq
             pkt = json.dumps(pkt_dict, separators=(",", ":")).encode("utf-8")
             try:
