@@ -329,7 +329,7 @@ class G1MediaBridge:
 
         # Mic state (tuned for near-field G1 interaction + optional Silero VAD ONNX gate)
         self._mic_rms: int = 0
-        self._mic_enabled: bool = True
+        self._mic_enabled: bool = os.environ.get("G1_MIC_ENABLED", "0").strip().lower() in ("1", "true", "on", "yes")
         self._mic_min_onset_rms: float = float(os.environ.get("G1_MIC_MIN_ONSET_RMS", "300"))
         self._mic_min_peak_rms: float = float(os.environ.get("G1_MIC_MIN_PEAK_RMS", "360"))
         self._silero_vad = _SileroVadHelper(Path(__file__).resolve().parent / "silero_vad.onnx")
