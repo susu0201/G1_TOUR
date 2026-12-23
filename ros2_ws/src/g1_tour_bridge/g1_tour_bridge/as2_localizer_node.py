@@ -621,7 +621,10 @@ class G1As2LocalizerNode(Node):
                                 wz_est = math.remainder(byaw - prev_pose[3], math.tau) / dt
                         prev_pose = (stamp_t, bx, by, byaw)
 
-                        good = state_code == 1 and hit_ratio >= 0.50 and matched_cnt >= 45
+                        good = (
+                            (state_code in (1, 2) and hit_ratio >= 0.50 and matched_cnt >= 45)
+                            or (hit_ratio >= 0.70 and matched_cnt >= 120)
+                        )
                         now_mono = time.monotonic()
                         with self._lock:
                             self._pose_x = bx
