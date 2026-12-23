@@ -32,14 +32,20 @@ build_all() {
 stop_all() {
   pkill -f "$DIR/g1_pc2_vel_bridge" 2>/dev/null || true
   pkill -f "$DIR/g1_pc2_sensor_stream.py" 2>/dev/null || true
-  echo "[pc2] Stopped g1_pc2_vel_bridge & g1_pc2_sensor_stream."
+  pkill -f "$DIR/g1_pc2_media_bridge.py" 2>/dev/null || true
+  echo "[pc2] Stopped g1_pc2_vel_bridge, g1_pc2_sensor_stream & g1_pc2_media_bridge."
 }
 
 start_all() {
-  sudo -n systemctl stop g1-console-mapping.service 2>/dev/null || true
-  systemctl --user stop g1-console-mapping.service 2>/dev/null || true
+  sudo -n systemctl stop g1-console-mapping.service g1-console-audio.service 2>/dev/null || true
+  systemctl --user stop g1-console-mapping.service g1-console-audio.service 2>/dev/null || true
+  sudo -n systemctl stop lab-guide-agent.service g1-lab-guide.service 2>/dev/null || true
+  systemctl --user stop lab-guide-agent.service g1-lab-guide.service 2>/dev/null || true
   pkill -f "/home/unitree/lab_guide/mapping/mapping_agent.py" 2>/dev/null || true
+  pkill -f "/home/unitree/lab_guide/agent.py" 2>/dev/null || true
+  pkill -f "/home/unitree/lab_guide/audio_bridge" 2>/dev/null || true
   stop_all
+  sleep 0.8
   if [ ! -x "$DIR/g1_pc2_vel_bridge" ] || [ ! -x "$DIR/g1_enable_lidar" ]; then
     build_all
   fi
@@ -56,17 +62,21 @@ start_all() {
     export LD_LIBRARY_PATH=\"/usr/local/lib:\${LD_LIBRARY_PATH:-}\"
     exec python3 -u '$DIR/g1_pc2_sensor_stream.py' 19521
   " >"$LOG_DIR/sensor_stream.log" 2>&1 </dev/null &
-  sleep 1.5
+  CONSOLE_URL="${CONSOLE_URL:-http://192.168.1.107:8090}"
+  nohup python3 -u "$DIR/g1_pc2_media_bridge.py" "$CONSOLE_URL" 19522 >"$LOG_DIR/media_bridge.log" 2>&1 </dev/null &
+  sleep 2.0
   status_all
 }
 
 status_all() {
   echo "=== PC2 G1 Agent Status ==="
-  pgrep -af "g1_pc2_vel_bridge|g1_pc2_sensor_stream" || echo "(not running)"
+  pgrep -af "g1_pc2_vel_bridge|g1_pc2_sensor_stream|g1_pc2_media_bridge" || echo "(not running)"
   echo "--- vel_bridge.log (tail) ---"
   tail -n 5 "$LOG_DIR/vel_bridge.log" 2>/dev/null || true
   echo "--- sensor_stream.log (tail) ---"
   tail -n 5 "$LOG_DIR/sensor_stream.log" 2>/dev/null || true
+  echo "--- media_bridge.log (tail) ---"
+  tail -n 8 "$LOG_DIR/media_bridge.log" 2>/dev/null || true
 }
 
 case "${1:-status}" in

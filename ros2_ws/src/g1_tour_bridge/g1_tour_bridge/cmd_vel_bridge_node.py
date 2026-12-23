@@ -56,10 +56,15 @@ class G1CmdVelBridgeNode(Node):
         self._raw_cmd: Tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._last_cmd_mono: float = -1e9
         self._enable_locomotion: bool = False
+        self._enable_gestures: bool = False
         self._estop: bool = False
         self._localization_valid: bool = self.mode == "sim"
         self._loc_valid_last_mono: float = time.monotonic() if self.mode == "sim" else -1e9
         self._teleop_active: bool = False
+        self._gesture_id: int = -1
+        self._gesture_seq: int = 0
+        self._pc2_gesture_seq: int = 0
+        self._pc2_gesture_ret: int = 0
         self._front_obstacle_m: Optional[float] = None
         self._front_close_streak: int = 0
         self._last_reason: str = "locomotion_locked"
@@ -79,6 +84,7 @@ class G1CmdVelBridgeNode(Node):
         self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10)
         self.create_subscription(String, "/g1/safety_state", self._on_safety_state, 10)
         self.create_subscription(Float32, "/g1/front_obstacle_m", self._on_front_obstacle, 10)
+        self.create_subscription(String, "/g1/gesture_cmd", self._on_gesture_cmd, 10)
 
         self._applied_pub = self.create_publisher(Twist, "/g1/cmd_vel_applied", 10)
         self._status_pub = self.create_publisher(String, "/g1/cmd_vel_bridge_status", 10)
@@ -109,6 +115,8 @@ class G1CmdVelBridgeNode(Node):
                     self._estop = bool(data["estop"])
                 if "enable_locomotion" in data:
                     self._enable_locomotion = bool(data["enable_locomotion"])
+                if "enable_gestures" in data:
+                    self._enable_gestures = bool(data["enable_gestures"])
                 if "hard_brake_enabled" in data:
                     self.hard_brake_enabled = bool(data["hard_brake_enabled"])
                 if "teleop_active" in data:
@@ -118,6 +126,24 @@ class G1CmdVelBridgeNode(Node):
                     self._localization_valid = lv
                     if lv:
                         self._loc_valid_last_mono = time.monotonic()
+        except Exception:
+            return
+
+    def _on_gesture_cmd(self, msg: String) -> None:
+        try:
+            data = json.loads(str(msg.data or "{}"))
+            if not isinstance(data, dict) or "gesture_id" not in data:
+                return
+            gid = int(data["gesture_id"])
+            gseq = int(data.get("seq") or 0)
+            with self._lock:
+                if self._estop or not self._enable_gestures:
+                    return
+                if gseq <= self._gesture_seq:
+                    gseq = self._gesture_seq + 1
+                self._gesture_id = gid
+                self._gesture_seq = gseq
+            self.get_logger().info(f"Queued G1 arm gesture id={gid} (seq={gseq}, name={data.get('name', '')})")
         except Exception:
             return
 
@@ -154,6 +180,10 @@ class G1CmdVelBridgeNode(Node):
                         self._pc2_tilt_deg = float(rep["tilt_deg"])
                     if "battery_pct" in rep and float(rep["battery_pct"]) >= 0.0:
                         self._pc2_battery_pct = float(rep["battery_pct"])
+                    if "gesture_seq" in rep:
+                        self._pc2_gesture_seq = int(rep["gesture_seq"])
+                    if "gesture_ret" in rep:
+                        self._pc2_gesture_ret = int(rep["gesture_ret"])
             except Exception:
                 pass
         if (now - self._pc2_last_rx_mono) > 1.5:
@@ -208,6 +238,8 @@ class G1CmdVelBridgeNode(Node):
             seq = self._seq
             enable = self._enable_locomotion and not self._estop
             estop = self._estop
+            gid = self._gesture_id if (self._enable_gestures and not self._estop) else -1
+            gseq = self._gesture_seq if gid >= 0 else 0
 
         out = Twist()
         out.linear.x = vx
@@ -216,18 +248,19 @@ class G1CmdVelBridgeNode(Node):
         self._applied_pub.publish(out)
 
         if self._sock is not None:
-            pkt = json.dumps(
-                {
-                    "seq": seq,
-                    "vx": round(vx, 4),
-                    "vy": round(vy, 4),
-                    "wz": round(wz, 4),
-                    "enable": bool(enable),
-                    "estop": bool(estop),
-                    "ts": round(time.time(), 3),
-                },
-                separators=(",", ":"),
-            ).encode("utf-8")
+            pkt_dict: Dict[str, Any] = {
+                "seq": seq,
+                "vx": round(vx, 4),
+                "vy": round(vy, 4),
+                "wz": round(wz, 4),
+                "enable": bool(enable),
+                "estop": bool(estop),
+                "ts": round(time.time(), 3),
+            }
+            if gid >= 0 and gseq > 0:
+                pkt_dict["gesture_id"] = gid
+                pkt_dict["gesture_seq"] = gseq
+            pkt = json.dumps(pkt_dict, separators=(",", ":")).encode("utf-8")
             try:
                 self._sock.sendto(pkt, (self.pc2_host, self.pc2_vel_port))
             except Exception:
@@ -246,6 +279,8 @@ class G1CmdVelBridgeNode(Node):
                 "rc_override": self._pc2_rc_override,
                 "tilt_deg": round(self._pc2_tilt_deg, 2),
                 "battery_pct": round(self._pc2_battery_pct, 1),
+                "gesture_seq": self._pc2_gesture_seq,
+                "gesture_ret": self._pc2_gesture_ret,
                 "ts": round(time.time(), 3),
             }
         self._status_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))

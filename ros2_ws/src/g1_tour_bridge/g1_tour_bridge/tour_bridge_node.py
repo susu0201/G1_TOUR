@@ -9,13 +9,16 @@ Implements the exact ROS 2 contract consumed by web_console (_Ros2ConsoleClient)
 """
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 from pathlib import Path
+import queue
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+import urllib.request
 
 import rclpy
 from agibot_x2_interfaces.msg import TourStatus
@@ -36,6 +39,71 @@ def _yaw_from_quat(x: float, y: float, z: float, w: float) -> float:
     return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
+# Verified Unitree G1 EDU built-in firmware arm gesture IDs (GetActionList api_id=7107)
+G1_GESTURE_ID_MAP: Dict[str, int] = {
+    "wave_welcome": 25,       # wave_under_head
+    "wave": 25,
+    "hello": 25,
+    "greet": 25,
+    "welcome": 25,
+    "wave_high": 26,          # wave_above_head
+    "goodbye": 26,
+    "bye": 26,
+    "turn_back_wave": 1,
+    "shake_hand": 27,         # shake_hand
+    "handshake": 27,
+    "high_five": 18,          # high_five
+    "present": 34,            # both_hands_up_deviate_right (ideal tour presenting)
+    "introduce": 34,
+    "explain": 34,
+    "speak": 34,
+    "guide": 34,
+    "point_right": 34,
+    "right_hand_up": 23,
+    "raise_hand": 23,
+    "heart": 20,              # make_heart_both_hands
+    "make_heart": 20,
+    "heart_single": 21,       # make_heart_single_hand
+    "clap": 17,               # clap
+    "applause": 17,
+    "hug": 19,                # hug
+    "thanks": 33,             # right_hand_on_heart
+    "sincere": 33,
+    "release": 99,            # release_arm (return to neutral)
+    "reset": 99,
+    "neutral": 99,
+    "stop_gesture": 99,
+}
+
+
+def _resolve_g1_gesture_id(name_or_id: str) -> Optional[int]:
+    raw = str(name_or_id or "").strip().lower()
+    if not raw:
+        return None
+    if raw in G1_GESTURE_ID_MAP:
+        return G1_GESTURE_ID_MAP[raw]
+    if raw.isdigit():
+        return int(raw)
+    for k, v in G1_GESTURE_ID_MAP.items():
+        if k in raw:
+            return v
+    return 34
+
+
+def _http_json(url: str, payload: Optional[Dict[str, Any]] = None, timeout_s: float = 4.0) -> Optional[Dict[str, Any]]:
+    try:
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
+        else:
+            req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            return json.loads(raw) if raw else {}
+    except Exception:
+        return None
+
+
 class G1TourBridgeNode(Node):
     def __init__(self) -> None:
         super().__init__("g1_tour_bridge")
@@ -43,9 +111,13 @@ class G1TourBridgeNode(Node):
         self.declare_parameter("repo_root", "/home/swf/ROBOT/g1_tour_guide")
         self.declare_parameter("enable_locomotion_on_start", False)
         self.declare_parameter("mode", "sim")
+        self.declare_parameter("pc2_media_url", "http://192.168.1.50:19522")
+        self.declare_parameter("console_url", "http://127.0.0.1:8090")
 
         self.repo_root = Path(str(self.get_parameter("repo_root").value))
         self.mode = str(self.get_parameter("mode").value or "sim").strip().lower()
+        self.pc2_media_url = str(self.get_parameter("pc2_media_url").value or "http://192.168.1.50:19522").rstrip("/")
+        self.console_url = str(self.get_parameter("console_url").value or "http://127.0.0.1:8090").rstrip("/")
 
         self._cb_group = ReentrantCallbackGroup()
         self._lock = threading.Lock()
@@ -82,6 +154,22 @@ class G1TourBridgeNode(Node):
         self._wp_index: int = 0
         self._wp_stop_flag: bool = False
 
+        # Auto-tour narration FSM state
+        self._tour_active: bool = False
+        self._tour_paused: bool = False
+        self._tour_gen: int = 0
+        self._suppress_next_explain: bool = False
+
+        # Media (PC2 speaker/mic) & gesture state
+        self._speaking: bool = False
+        self._media_health: Dict[str, Any] = {}
+        self._tts_q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=128)
+        self._gesture_seq: int = 0
+        self._last_gesture_status: str = "idle"
+        self._last_gesture_mono: float = 0.0
+        self._release_timer: Optional[threading.Timer] = None
+        self._stop_threads = threading.Event()
+
         # Teleop velocity state
         self._teleop_twist: Optional[Tuple[float, float, float]] = None
         self._teleop_until_mono: float = 0.0
@@ -91,11 +179,14 @@ class G1TourBridgeNode(Node):
         self._status_pub = self.create_publisher(TourStatus, "/tour_guide/status", 10)
         self._telemetry_pub = self.create_publisher(String, "/x2_hal/telemetry", 10)
         self._safety_pub = self.create_publisher(String, "/g1/safety_state", 10)
+        self._gesture_pub = self.create_publisher(String, "/g1/gesture_cmd", 10)
         self._cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
 
         self.create_subscription(Odometry, "/slam/localized_odom", self._on_odom, be_qos, callback_group=self._cb_group)
         self.create_subscription(String, "/slam/reloc_status", self._on_reloc_status, be_qos, callback_group=self._cb_group)
         self.create_subscription(String, "/g1/cmd_vel_bridge_status", self._on_bridge_status, 10, callback_group=self._cb_group)
+        self.create_subscription(String, "/tour_guide/tts_audio_b64", self._on_tts_audio_b64, 50, callback_group=self._cb_group)
+        self.create_subscription(String, "/tour_guide/action_cue", self._on_action_cue, 10, callback_group=self._cb_group)
 
         self._nav_client = ActionClient(self, NavigateToPose, "/navigate_to_pose", callback_group=self._cb_group)
         self._cmd_srv = self.create_service(
@@ -109,6 +200,14 @@ class G1TourBridgeNode(Node):
         self.create_timer(0.10, self._tick_telemetry_and_safety_10hz, callback_group=self._cb_group)
         self.create_timer(0.05, self._tick_teleop_20hz, callback_group=self._cb_group)
         self.create_timer(1.00, self._tick_nav2_health_1hz, callback_group=self._cb_group)
+
+        self._tts_worker = threading.Thread(target=self._tts_dispatch_loop, daemon=True)
+        self._tts_worker.start()
+        if self.mode == "live":
+            self._media_poll_worker = threading.Thread(target=self._media_health_loop, daemon=True)
+            self._media_poll_worker.start()
+            self._vision_proxy_worker = threading.Thread(target=self._vision_latest_proxy_loop, daemon=True)
+            self._vision_proxy_worker.start()
 
         self.get_logger().info(
             f"g1_tour_bridge ready (mode={self.mode}, enable_locomotion={self._enable_locomotion})"
@@ -150,6 +249,217 @@ class G1TourBridgeNode(Node):
         except Exception:
             pass
 
+    def _on_tts_audio_b64(self, msg: String) -> None:
+        try:
+            data = json.loads(str(msg.data or "{}"))
+            if not isinstance(data, dict):
+                return
+            wav_b64 = str(data.get("wav_b64") or "")
+            if not wav_b64:
+                return
+            with self._lock:
+                if self._muted:
+                    return
+                auto_g = self._enable_gestures and not self._nav_active and not self._estop
+            if auto_g and not bool(data.get("suppress_gesture", False)) and int(data.get("chunk_index", 0)) == 0:
+                if (time.monotonic() - self._last_gesture_mono) >= 6.0:
+                    self._dispatch_gesture("present")
+            if self._tts_q.full():
+                try:
+                    self._tts_q.get_nowait()
+                except queue.Empty:
+                    pass
+            self._tts_q.put_nowait(data)
+        except Exception:
+            pass
+
+    def _on_action_cue(self, msg: String) -> None:
+        try:
+            data = json.loads(str(msg.data or "{}"))
+            if not isinstance(data, dict):
+                return
+            cue = str(data.get("gesture_id") or data.get("gesture") or data.get("action") or "").strip()
+            if not cue:
+                return
+            with self._lock:
+                can = self._enable_gestures and not self._nav_active and not self._estop
+            if can and (time.monotonic() - self._last_gesture_mono) >= 3.0:
+                self._dispatch_gesture(cue)
+        except Exception:
+            pass
+
+    def _tts_dispatch_loop(self) -> None:
+        while not self._stop_threads.is_set():
+            try:
+                item = self._tts_q.get(timeout=0.4)
+            except queue.Empty:
+                continue
+            if self.mode != "live":
+                continue
+            with self._lock:
+                if self._muted:
+                    continue
+                self._speaking = True
+            _http_json(
+                f"{self.pc2_media_url}/speak",
+                {
+                    "wav_b64": str(item.get("wav_b64") or ""),
+                    "turn_id": str(item.get("turn_id") or ""),
+                    "chunk_index": int(item.get("chunk_index", 0)),
+                    "replace": bool(item.get("replace", False)),
+                },
+                timeout_s=12.0,
+            )
+
+    def _media_health_loop(self) -> None:
+        while not self._stop_threads.is_set():
+            res = _http_json(f"{self.pc2_media_url}/health", timeout_s=1.5)
+            if isinstance(res, dict) and res.get("ok"):
+                with self._lock:
+                    self._media_health = res
+                    self._speaking = bool(res.get("speaking", False))
+                    if isinstance(res.get("volume"), (int, float)):
+                        self._speaker_volume = int(res["volume"])
+            self._stop_threads.wait(0.5)
+
+    def _vision_latest_proxy_loop(self) -> None:
+        """Serve /latest_frame on 127.0.0.1:8095 for web_console 01 作业主控 live D435i preview."""
+        class _VisionHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path.startswith("/latest_frame"):
+                    data = _http_json("http://127.0.0.1:8100/v1/vision/latest?source=rgb_front", timeout_s=1.2)
+                    if not isinstance(data, dict):
+                        data = {"available": False, "image_b64": ""}
+                    raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        try:
+            ThreadingHTTPServer.allow_reuse_address = True
+            srv = ThreadingHTTPServer(("127.0.0.1", 8095), _VisionHandler)
+            self.get_logger().info("Started local vision preview proxy on http://127.0.0.1:8095/latest_frame")
+            srv.serve_forever()
+        except Exception as exc:
+            self.get_logger().warn(f"Vision preview proxy (:8095) not started: {exc}")
+
+    def _dispatch_gesture(self, name_or_id: str, auto_release_s: float = 4.5) -> Tuple[bool, str]:
+        gid = _resolve_g1_gesture_id(name_or_id)
+        if gid is None:
+            return False, f"未识别的手势: {name_or_id}"
+        with self._lock:
+            if self._estop:
+                return False, "急停激活中，禁止执行手势"
+            if not self._enable_gestures:
+                return False, f"手势已锁定（请先在控制台解锁手势，目标动作 {name_or_id} -> id={gid}）"
+            self._gesture_seq += 1
+            seq = self._gesture_seq
+            self._last_gesture_mono = time.monotonic()
+            self._last_gesture_status = f"sent:{name_or_id}(id={gid},seq={seq})"
+            if self._release_timer is not None:
+                self._release_timer.cancel()
+                self._release_timer = None
+        payload = {"gesture_id": gid, "seq": seq, "name": str(name_or_id)}
+        self._gesture_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+        if gid != 99 and auto_release_s > 0.0:
+            def _release() -> None:
+                with self._lock:
+                    if not self._enable_gestures or self._estop or self._gesture_seq != seq:
+                        return
+                    self._gesture_seq += 1
+                    rseq = self._gesture_seq
+                    self._last_gesture_status = f"auto_release(id=99,seq={rseq})"
+                self._gesture_pub.publish(String(data=json.dumps({"gesture_id": 99, "seq": rseq, "name": "release"})))
+            t = threading.Timer(auto_release_s, _release)
+            t.daemon = True
+            with self._lock:
+                self._release_timer = t
+            t.start()
+        return True, f"已下发 G1 手势 {name_or_id} (id={gid})"
+
+    def _run_tour_stop_narration(self, stop_info: Dict[str, Any], tour_gen: int) -> None:
+        """Upon arriving at a tour stop, narrate via brain_server -> G1 speaker, then advance."""
+        label = str(stop_info.get("label") or stop_info.get("poi_id") or "当前展位")
+        room_id = str(stop_info.get("room_id") or "")
+        poi_id = str(stop_info.get("poi_id") or "")
+        with self._lock:
+            if not self._tour_active or self._tour_gen != tour_gen:
+                return
+            self._state = "EXPLAINING"
+            self._current_room_id = room_id or self._current_room_id
+            self._current_poi_id = poi_id
+            self._detail_message = f"正在讲解：{label}"
+            can_g = self._enable_gestures and not self._estop
+            suppressed = self._suppress_next_explain
+            self._suppress_next_explain = False
+
+        if can_g:
+            self._dispatch_gesture("present")
+
+        if not suppressed:
+            prompt = f"我们现在到达了{room_id}房间的「{label}」展位，请用自然亲切的导览员口吻，用2到3句话简明介绍这个展位或设备，不要调用移动工具。"
+            _http_json(
+                f"{self.console_url}/api/interact",
+                {"query_text": prompt, "enable_tts": True, "attach_recent_frames": False},
+                timeout_s=45.0,
+            )
+
+        time.sleep(1.5)
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline and not self._stop_threads.is_set():
+            with self._lock:
+                if not self._tour_active or self._tour_gen != tour_gen:
+                    return
+                if self._tour_paused:
+                    time.sleep(0.3)
+                    continue
+                speaking = self._speaking
+            if not speaking:
+                break
+            time.sleep(0.3)
+
+        for _ in range(10):
+            with self._lock:
+                if not self._tour_active or self._tour_gen != tour_gen:
+                    return
+                if self._tour_paused:
+                    return
+            time.sleep(0.25)
+
+        next_wp: Optional[Dict[str, Any]] = None
+        with self._lock:
+            if not self._tour_active or self._tour_gen != tour_gen or self._tour_paused:
+                return
+            if self._wp_index + 1 < len(self._waypoints):
+                self._wp_index += 1
+                next_wp = dict(self._waypoints[self._wp_index])
+                self._target_room_id = str(next_wp.get("room_id") or "")
+                self._current_poi_id = str(next_wp.get("poi_id") or "")
+                self._detail_message = f"讲解完成，前往第 {self._wp_index + 1}/{len(self._waypoints)} 站：{next_wp.get('label', '')}"
+            else:
+                total_done = len(self._waypoints) or (self._wp_index + 1)
+                self._tour_active = False
+                self._nav_active = False
+                self._state = "IDLE"
+                self._target_pose = None
+                self._waypoints.clear()
+                self._detail_message = f"全部 {total_done} 站导览已完成"
+        if next_wp is not None:
+            self._send_single_nav2_goal(
+                float(next_wp["x"]),
+                float(next_wp["y"]),
+                float(next_wp.get("yaw", 0.0)),
+                str(next_wp.get("label") or f"导览#{self._wp_index + 1}"),
+            )
+
     # -------------------- Scene POI Lookup --------------------
 
     def _lookup_room_or_poi_pose(self, room_id: str, poi_id: str) -> Optional[Dict[str, Any]]:
@@ -181,10 +491,13 @@ class G1TourBridgeNode(Node):
             self._active_goal_handle = None
             self._nav_active = False
             self._wp_stop_flag = True
+            self._tour_active = False
+            self._tour_paused = False
+            self._tour_gen += 1
             self._waypoints.clear()
             self._target_pose = None
             self._distance_remaining_m = 0.0
-            if self._state in ("NAVIGATING", "RETURNING"):
+            if self._state in ("NAVIGATING", "RETURNING", "EXPLAINING"):
                 self._state = "IDLE"
             self._detail_message = f"导航已停止 ({reason})"
         if gh is not None:
@@ -260,11 +573,16 @@ class G1TourBridgeNode(Node):
             status = 0
 
         next_wp: Optional[Dict[str, Any]] = None
+        narrate_stop: Optional[Tuple[Dict[str, Any], int]] = None
         with self._lock:
             self._active_goal_handle = None
             if status == 4:  # SUCCEEDED
                 self._distance_remaining_m = 0.0
-                if not self._wp_stop_flag and self._wp_index + 1 < len(self._waypoints):
+                if self._tour_active and not self._wp_stop_flag and self._wp_index < len(self._waypoints):
+                    cur_stop = dict(self._waypoints[self._wp_index])
+                    self._nav_active = False
+                    narrate_stop = (cur_stop, self._tour_gen)
+                elif not self._wp_stop_flag and self._wp_index + 1 < len(self._waypoints):
                     self._wp_index += 1
                     next_wp = dict(self._waypoints[self._wp_index])
                     self._detail_message = f"已到达 {label}，前往第 {self._wp_index + 1}/{len(self._waypoints)} 点"
@@ -276,12 +594,19 @@ class G1TourBridgeNode(Node):
                     self._detail_message = f"已到达目标 {label}"
             else:
                 self._nav_active = False
+                self._tour_active = False
                 self._state = "IDLE"
                 self._waypoints.clear()
                 code_name = {5: "已取消", 6: "规划/执行中止"}.get(status, f"结束(code={status})")
                 self._detail_message = f"导航{code_name}: {label}"
 
-        if next_wp is not None:
+        if narrate_stop is not None:
+            threading.Thread(
+                target=self._run_tour_stop_narration,
+                args=(narrate_stop[0], narrate_stop[1]),
+                daemon=True,
+            ).start()
+        elif next_wp is not None:
             self._send_single_nav2_goal(
                 float(next_wp["x"]),
                 float(next_wp["y"]),
@@ -313,8 +638,11 @@ class G1TourBridgeNode(Node):
             with self._lock:
                 self._estop = True
                 self._enable_locomotion = False
+                self._enable_gestures = False
                 self._teleop_twist = None
             self._cancel_active_nav("estop")
+            if self.mode == "live":
+                threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/stop", {}, 1.5), daemon=True).start()
             msg = "已触发急停并锁定运动"
         elif cmd == "clear_estop":
             with self._lock:
@@ -339,16 +667,52 @@ class G1TourBridgeNode(Node):
         elif cmd in ("cancel_nav", "stop_motion", "pause"):
             with self._lock:
                 self._teleop_twist = None
-            self._cancel_active_nav(cmd)
             if cmd == "pause":
                 with self._lock:
+                    self._tour_paused = True
                     self._state = "PAUSED"
+                    self._detail_message = "导览已暂停"
+                gh = self._active_goal_handle
+                if gh is not None:
+                    try:
+                        gh.cancel_goal_async()
+                    except Exception:
+                        pass
+                self._publish_zero_vel()
+            else:
+                self._cancel_active_nav(cmd)
             msg = f"已执行 {cmd}"
         elif cmd == "resume":
+            resume_wp: Optional[Dict[str, Any]] = None
             with self._lock:
+                self._tour_paused = False
                 if self._state == "PAUSED":
                     self._state = "IDLE"
-            msg = "已恢复待命"
+                if self._tour_active and self._wp_index < len(self._waypoints):
+                    resume_wp = dict(self._waypoints[self._wp_index])
+            if resume_wp is not None:
+                self._send_single_nav2_goal(
+                    float(resume_wp["x"]),
+                    float(resume_wp["y"]),
+                    float(resume_wp.get("yaw", 0.0)),
+                    str(resume_wp.get("label") or f"导览#{self._wp_index + 1}"),
+                )
+            msg = "已恢复"
+        elif cmd == "stop_speaking":
+            while not self._tts_q.empty():
+                try:
+                    self._tts_q.get_nowait()
+                except queue.Empty:
+                    break
+            with self._lock:
+                self._speaking = False
+            if self.mode == "live":
+                threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/stop", {}, 1.5), daemon=True).start()
+            msg = "已停止播报"
+        elif cmd == "suppress_speak":
+            with self._lock:
+                self._suppress_next_explain = True
+            msg = "已抑制自动讲解播报"
         elif cmd == "teleop_stop":
             with self._lock:
                 self._teleop_twist = None
@@ -393,16 +757,30 @@ class G1TourBridgeNode(Node):
                     if not wps:
                         ok, msg, reason = False, "航点列表为空", "empty_waypoints"
                     else:
+                        norm_wps: List[Dict[str, Any]] = []
                         with self._lock:
-                            self._waypoints = list(wps)
+                            px, py = self._pose["x"], self._pose["y"]
+                        for w in wps:
+                            item = dict(w)
+                            wx, wy = float(item["x"]), float(item["y"])
+                            raw_yaw = item.get("yaw", None)
+                            if raw_yaw is None or (abs(float(raw_yaw)) < 1e-4 and math.hypot(wx - px, wy - py) > 0.25):
+                                item["yaw"] = math.atan2(wy - py, wx - px)
+                            else:
+                                item["yaw"] = float(raw_yaw)
+                            norm_wps.append(item)
+                            px, py = wx, wy
+                        with self._lock:
+                            self._tour_active = False
+                            self._waypoints = norm_wps
                             self._wp_index = 0
                             self._wp_stop_flag = False
-                        first = wps[0]
+                        first = norm_wps[0]
                         ok, msg = self._send_single_nav2_goal(
                             float(first["x"]),
                             float(first["y"]),
-                            float(first.get("yaw", 0.0)),
-                            str(first.get("label") or f"WP#1/{len(wps)}"),
+                            float(first["yaw"]),
+                            str(first.get("label") or f"WP#1/{len(norm_wps)}"),
                         )
             except Exception as exc:
                 ok, msg, reason = False, f"无效 waypoint_mission 参数: {exc}", "invalid_args"
@@ -468,9 +846,14 @@ class G1TourBridgeNode(Node):
                 ok, msg, reason = False, "场景配置中无可用导览点位", "no_tour_stops"
             elif cmd == "start_tour":
                 with self._lock:
+                    self._tour_active = True
+                    self._tour_paused = False
+                    self._tour_gen += 1
                     self._waypoints = list(stops)
                     self._wp_index = 0
                     self._wp_stop_flag = False
+                    self._target_room_id = stops[0]["room_id"]
+                    self._current_poi_id = stops[0]["poi_id"]
                 st0 = stops[0]
                 ok, msg = self._send_single_nav2_goal(st0["x"], st0["y"], st0["yaw"], f"导览#1 {st0['label']}")
             else:
@@ -483,17 +866,20 @@ class G1TourBridgeNode(Node):
                         break
                 st_next = stops[idx]
                 with self._lock:
+                    self._tour_active = True
+                    self._tour_paused = False
+                    self._tour_gen += 1
+                    self._waypoints = list(stops)
+                    self._wp_index = idx
+                    self._wp_stop_flag = False
                     self._current_poi_id = st_next["poi_id"]
                     self._target_room_id = st_next["room_id"]
                 ok, msg = self._send_single_nav2_goal(st_next["x"], st_next["y"], st_next["yaw"], f"下一站 {st_next['label']}")
         elif cmd == "play_gesture":
-            gid = poi_id or "wave_welcome"
-            with self._lock:
-                en_g = self._enable_gestures
-            if not en_g:
-                msg = f"手势已锁定（已记录动作 {gid}，解锁手势并连 PC2 G1ArmActionClient 后生效）"
-            else:
-                msg = f"已记录 G1 手势 {gid}（待明天接入 PC2 G1ArmActionClient api_id=7106）"
+            gid = poi_id or room_id or "wave_welcome"
+            ok, msg = self._dispatch_gesture(gid)
+            if not ok:
+                reason = "gesture_blocked"
         elif cmd == "set_audience_level":
             with self._lock:
                 self._audience_level = str(request.audience_level or "standard")
@@ -503,14 +889,20 @@ class G1TourBridgeNode(Node):
                 self._interrupt_mode = str(request.interrupt_mode or "group_anti_false_trigger")
             msg = f"interrupt_mode={self._interrupt_mode}"
         elif cmd in ("mute", "unmute"):
+            want_mute = cmd == "mute"
             with self._lock:
-                self._muted = cmd == "mute"
+                self._muted = want_mute
+            if want_mute and self.mode == "live":
+                threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/stop", {}, 1.5), daemon=True).start()
             msg = f"muted={self._muted}"
         elif cmd == "set_volume":
             try:
+                vol = max(0, min(100, int(float(poi_id or 70))))
                 with self._lock:
-                    self._speaker_volume = max(0, min(100, int(float(poi_id or 70))))
-                msg = f"volume={self._speaker_volume}"
+                    self._speaker_volume = vol
+                if self.mode == "live":
+                    threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/volume", {"volume": vol}, 1.5), daemon=True).start()
+                msg = f"volume={vol}"
             except Exception:
                 ok, msg = False, "invalid volume"
         else:
@@ -569,11 +961,19 @@ class G1TourBridgeNode(Node):
             safety_payload = {
                 "estop": self._estop,
                 "enable_locomotion": self._enable_locomotion,
+                "enable_gestures": self._enable_gestures,
                 "hard_brake_enabled": self._hard_brake_enabled,
                 "nav_active": self._nav_active,
                 "teleop_active": self._teleop_twist is not None,
                 "localization_valid": loc_valid,
                 "ts": round(time.time(), 3),
+            }
+            tour_progress = {
+                "active": self._tour_active,
+                "paused": self._tour_paused,
+                "current_index": self._wp_index + 1 if self._waypoints else 0,
+                "total": len(self._waypoints),
+                "current_label": str(self._waypoints[self._wp_index].get("label", "")) if (self._waypoints and self._wp_index < len(self._waypoints)) else "",
             }
             telemetry = {
                 "backend": "g1_tour_bridge",
@@ -603,7 +1003,10 @@ class G1TourBridgeNode(Node):
                 "safety_ready": True,
                 "battery_pct": bs.get("battery_pct", 95.0),
                 "speaker_volume": self._speaker_volume,
-                "speaking": False,
+                "speaking": self._speaking,
+                "auto_speaking_gestures": True,
+                "last_gesture_rpc_status": f"{self._last_gesture_status}|pc2_ret={bs.get('gesture_ret', 0)}",
+                "tour_progress": tour_progress,
                 "rc_override": bool(bs.get("rc_override", False)),
                 "pc2_connected": bool(bs.get("pc2_connected", False)),
                 "tilt_deg": bs.get("tilt_deg", 0.0),

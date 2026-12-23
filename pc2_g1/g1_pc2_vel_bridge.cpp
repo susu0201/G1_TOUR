@@ -30,12 +30,14 @@
 #include <unitree/idl/hg/LowState_.hpp>
 #include <unitree/robot/channel/channel_factory.hpp>
 #include <unitree/robot/channel/channel_subscriber.hpp>
+#include <unitree/robot/g1/arm/g1_arm_action_client.hpp>
 #include <unitree/robot/g1/loco/g1_loco_client.hpp>
 
 namespace {
 
 using LowState = unitree_hg::msg::dds_::LowState_;
 using WirelessController = unitree_go::msg::dds_::WirelessController_;
+using unitree::robot::g1::G1ArmActionClient;
 using unitree::robot::g1::LocoClient;
 
 constexpr int kDefaultPort = 19520;
@@ -117,6 +119,12 @@ struct SharedState {
   bool cmd_estop = true;
   bool has_peer = false;
   sockaddr_in peer_addr{};
+
+  // Arm gesture command state
+  int pending_gesture_id = -1;
+  int pending_gesture_seq = 0;
+  int last_gesture_seq = 0;
+  int last_gesture_ret = 0;
 };
 
 }  // namespace
@@ -174,6 +182,45 @@ int main(int argc, char** argv) {
   loco.SetTimeout(0.25f);
   loco.Init();
 
+  G1ArmActionClient arm;
+  arm.SetTimeout(2.0f);
+  arm.Init();
+
+  std::mutex arm_mx;
+  std::thread arm_worker([&]() {
+    while (g_running.load()) {
+      int gid = -1;
+      int gseq = 0;
+      bool can_run = false;
+      {
+        std::lock_guard<std::mutex> lk(st.mx);
+        const double now = steady_sec();
+        const bool rc_ov = st.rc_raw_active || (now < st.rc_override_until);
+        const bool tilt_ok = (st.tilt_rad <= kMaxTiltRad);
+        if (st.pending_gesture_seq > st.last_gesture_seq && st.pending_gesture_id >= 0) {
+          gid = st.pending_gesture_id;
+          gseq = st.pending_gesture_seq;
+          st.last_gesture_seq = gseq;
+          can_run = (!st.cmd_estop) && (!rc_ov) && tilt_ok;
+        }
+      }
+      if (gid >= 0) {
+        int32_t ret = -1;
+        if (can_run) {
+          std::lock_guard<std::mutex> alk(arm_mx);
+          ret = arm.ExecuteAction(gid);
+          std::fprintf(stderr, "[g1_pc2_vel_bridge] ExecuteAction(id=%d, seq=%d) -> ret=%d\n", gid, gseq, ret);
+        } else {
+          std::fprintf(stderr, "[g1_pc2_vel_bridge] Gesture id=%d blocked by safety gate (estop/rc/tilt)\n", gid);
+        }
+        std::lock_guard<std::mutex> lk(st.mx);
+        st.last_gesture_ret = ret;
+      } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+    }
+  });
+
   int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
   if (sock < 0) {
     std::perror("socket");
@@ -213,12 +260,15 @@ int main(int argc, char** argv) {
       buf[n] = '\0';
       std::string s(buf, static_cast<size_t>(n));
       double vx = 0.0, vy = 0.0, wz = 0.0;
+      double gid_d = -1.0, gseq_d = 0.0;
       bool en = false, es = true;
       parse_json_double(s, "vx", vx);
       parse_json_double(s, "vy", vy);
       parse_json_double(s, "wz", wz);
       parse_json_bool(s, "enable", en);
       parse_json_bool(s, "estop", es);
+      bool has_gid = parse_json_double(s, "gesture_id", gid_d);
+      bool has_gseq = parse_json_double(s, "gesture_seq", gseq_d);
       const double now = steady_sec();
       std::lock_guard<std::mutex> lk(st.mx);
       st.cmd_vx = vx;
@@ -226,6 +276,10 @@ int main(int argc, char** argv) {
       st.cmd_wz = wz;
       st.cmd_enable = en;
       st.cmd_estop = es;
+      if (has_gid && has_gseq && static_cast<int>(gseq_d) > st.pending_gesture_seq) {
+        st.pending_gesture_id = static_cast<int>(gid_d);
+        st.pending_gesture_seq = static_cast<int>(gseq_d);
+      }
       st.last_cmd_t = now;
       st.peer_addr = src;
       st.has_peer = true;
@@ -280,12 +334,19 @@ int main(int argc, char** argv) {
     }
 
     if (has_peer) {
-      char rep[256];
+      int gseq_done = 0, gret = 0;
+      {
+        std::lock_guard<std::mutex> lk(st.mx);
+        gseq_done = st.last_gesture_seq;
+        gret = st.last_gesture_ret;
+      }
+      char rep[320];
       int rlen = std::snprintf(
           rep, sizeof(rep),
-          "{\"rc_override\":%s,\"tilt_deg\":%.2f,\"watchdog_ok\":%s,\"applied_vx\":%.3f,\"applied_wz\":%.3f,\"battery_pct\":-1}",
+          "{\"rc_override\":%s,\"tilt_deg\":%.2f,\"watchdog_ok\":%s,\"applied_vx\":%.3f,\"applied_wz\":%.3f,"
+          "\"gesture_seq\":%d,\"gesture_ret\":%d,\"battery_pct\":-1}",
           rc_override ? "true" : "false", tilt_deg, watchdog_ok ? "true" : "false",
-          applied_vx, applied_wz);
+          applied_vx, applied_wz, gseq_done, gret);
       if (rlen > 0) {
         ::sendto(sock, rep, static_cast<size_t>(rlen), MSG_DONTWAIT,
                  reinterpret_cast<sockaddr*>(&peer), sizeof(peer));
@@ -296,6 +357,7 @@ int main(int argc, char** argv) {
   if (was_driving) {
     loco.SetVelocity(0.0f, 0.0f, 0.0f, 0.25f);
   }
+  if (arm_worker.joinable()) arm_worker.join();
   ::close(sock);
   std::fprintf(stderr, "[g1_pc2_vel_bridge] Shutdown clean.\n");
   return 0;
