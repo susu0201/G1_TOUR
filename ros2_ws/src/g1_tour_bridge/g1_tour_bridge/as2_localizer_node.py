@@ -366,6 +366,7 @@ class G1As2LocalizerNode(Node):
             return None
 
         try:
+            reg.root = map_pcd.parent
             reg.prepare(map_pcd.read_bytes())
             ts = np.array([f[2] for f in frames], dtype=np.float64)
             pts_list = [f[4][:, :3] for f in frames]
@@ -384,11 +385,16 @@ class G1As2LocalizerNode(Node):
                 )
                 return m
             self.get_logger().warn(f"AS2 global registration weak (ratio={ratio:.3f}, gap={gap:.3f}); waiting for /initialpose or retry")
-        except Exception as exc:
+        except BaseException as exc:
             self.get_logger().warn(f"AS2 global registration exception: {exc}")
         return None
 
     def _spawn_tracker(self, workdir: Path, seed_matrix: np.ndarray) -> subprocess.Popen:
+        # The compiled AS2 tracker binary opens /home/swf/g1-nav2-20261218/planes directly
+        expected_planes = Path("/home/swf/g1-nav2-20261218/planes")
+        if not expected_planes.exists():
+            expected_planes.parent.mkdir(parents=True, exist_ok=True)
+            expected_planes.symlink_to(self.as2_planes_file)
         seed_file = workdir / "seed.txt"
         np.savetxt(seed_file, seed_matrix, fmt="%.12f")
         return subprocess.Popen(
@@ -470,12 +476,12 @@ class G1As2LocalizerNode(Node):
                                 seed_matrix = self._pending_seed_matrix.copy()
                                 self._pending_seed_matrix = None
                                 break
-                        if len(warmup_buf) >= 55:  # ~5.5 seconds of 10 Hz scans
+                        if len(warmup_buf) >= 85 and warmup_buf[-1][1] >= 9.1:
                             with self._lock:
                                 self._status_msg = "running_global_registration"
-                            seed_matrix = self._run_global_registration(warmup_buf[-55:])
+                            seed_matrix = self._run_global_registration(warmup_buf)
                             if seed_matrix is None:
-                                warmup_buf = warmup_buf[-20:]
+                                warmup_buf = warmup_buf[-25:]
 
                     if seed_matrix is None:
                         stop_reader.set()
@@ -484,12 +490,12 @@ class G1As2LocalizerNode(Node):
                     proc = self._spawn_tracker(workdir, seed_matrix)
                     self._reseed_event.clear()
                     self._global_reloc_event.clear()
-                    for pkt in warmup_buf[-12:]:
-                        assert proc.stdin is not None
+                    assert proc.stdin is not None
+                    for pkt in warmup_buf[:-1]:
                         proc.stdin.write(pkt[0])
-                        proc.stdin.flush()
-                        assert proc.stdout is not None
-                        proc.stdout.readline()
+                    proc.stdin.flush()
+                    # Put the final warmup packet at the front of the live processing loop
+                    first_pending: Optional[Any] = warmup_buf[-1]
 
                     prev_pose: Optional[Tuple[float, float, float, float]] = None
                     while not self._stop_event.is_set() and rclpy.ok():
@@ -507,7 +513,11 @@ class G1As2LocalizerNode(Node):
                             proc = self._spawn_tracker(workdir, new_seed)
                             self.get_logger().info("Restarted AS2 tracker with new /initialpose seed")
 
-                        item = pkt_q.get(timeout=4.0)
+                        if first_pending is not None:
+                            item = first_pending
+                            first_pending = None
+                        else:
+                            item = pkt_q.get(timeout=4.0)
                         if isinstance(item, Exception):
                             raise item
                         raw_frame, _recv_t, stamp_t, _imu, pts, _odom_meta = item

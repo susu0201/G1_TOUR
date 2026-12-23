@@ -96,7 +96,7 @@ class SensorStreamer:
             if conn is None:
                 self._imu.clear()
                 return
-            if not self._odom or len(self._imu) < 3:
+            if len(self._imu) < 3:
                 return
             st = _stamp_ns(msg)
             if st <= self._prev_ns or msg.height != 1 or msg.is_bigendian:
@@ -138,7 +138,7 @@ class SensorStreamer:
             self._imu = []
             angular = np.array([((a[0] - self._first_ns) * 1e-9, *a[1:4]) for a in samples], dtype="<f8")
             gravity = np.mean([a[4:] for a in samples], axis=0)
-            ot, ox, oy, oyaw = self._odom
+            ot, ox, oy, oyaw = self._odom if self._odom is not None else (st, 0.0, 0.0, 0.0)
             self._seq += 1
             head = PACK_STRUCT.pack(offset + span, offset + span * 0.5, offset + span, len(samples), len(pts))
             meta = META_STRUCT.pack((ot - self._first_ns) * 1e-9, ox, oy, oyaw, *gravity)
@@ -184,6 +184,7 @@ def main() -> None:
     streamer = SensorStreamer(port=port)
     node.create_subscription(Imu, "/utlidar/imu_livox_mid360", streamer.on_imu, qos_profile_sensor_data)
     node.create_subscription(Odometry, "/dog_odom", streamer.on_odom, qos_profile_sensor_data)
+    node.create_subscription(Odometry, "/state_estimator/odom_pelvis", streamer.on_odom, qos_profile_sensor_data)
     node.create_subscription(PointCloud2, "/utlidar/cloud_livox_mid360", streamer.on_cloud, qos_profile_sensor_data)
     try:
         rclpy.spin(node)

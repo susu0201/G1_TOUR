@@ -8,18 +8,25 @@ LIB="$SDK/thirdparty/lib/aarch64"
 LOG_DIR="$DIR/logs"
 mkdir -p "$LOG_DIR"
 
-build_vel_bridge() {
-  echo "[pc2] Compiling g1_pc2_vel_bridge against $SDK ..."
+compile_sdk_bin() {
+  local name="$1"
+  echo "[pc2] Compiling ${name} against $SDK ..."
   g++ -std=c++17 -O2 -Wall -Wextra -pthread \
     -isystem "$SDK/include" \
     -isystem "$SDK/thirdparty/include" \
     -isystem "$SDK/thirdparty/include/ddscxx" \
-    "$DIR/g1_pc2_vel_bridge.cpp" \
+    "$DIR/${name}.cpp" \
     "$SDK/lib/aarch64/libunitree_sdk2.a" \
     -L"$LIB" -Wl,-rpath,"$LIB" -lddscxx -lddsc -ldl -lrt \
-    -o "$DIR/g1_pc2_vel_bridge.new"
-  mv "$DIR/g1_pc2_vel_bridge.new" "$DIR/g1_pc2_vel_bridge"
-  echo "[pc2] Built: $DIR/g1_pc2_vel_bridge"
+    -o "$DIR/${name}.new"
+  mv "$DIR/${name}.new" "$DIR/${name}"
+  echo "[pc2] Built: $DIR/${name}"
+}
+
+build_all() {
+  compile_sdk_bin g1_pc2_vel_bridge
+  [ -f "$DIR/g1_list_arm_actions.cpp" ] && compile_sdk_bin g1_list_arm_actions
+  [ -f "$DIR/g1_enable_lidar.cpp" ] && compile_sdk_bin g1_enable_lidar
 }
 
 stop_all() {
@@ -29,15 +36,26 @@ stop_all() {
 }
 
 start_all() {
-  # Stop legacy CPU-spinning mapping agent if running
   sudo -n systemctl stop g1-console-mapping.service 2>/dev/null || true
+  systemctl --user stop g1-console-mapping.service 2>/dev/null || true
+  pkill -f "/home/unitree/lab_guide/mapping/mapping_agent.py" 2>/dev/null || true
   stop_all
-  if [ ! -x "$DIR/g1_pc2_vel_bridge" ]; then
-    build_vel_bridge
+  if [ ! -x "$DIR/g1_pc2_vel_bridge" ] || [ ! -x "$DIR/g1_enable_lidar" ]; then
+    build_all
+  fi
+  if [ -x "$DIR/g1_enable_lidar" ]; then
+    "$DIR/g1_enable_lidar" eth0 || true
   fi
   nohup "$DIR/g1_pc2_vel_bridge" eth0 19520 >"$LOG_DIR/vel_bridge.log" 2>&1 </dev/null &
-  nohup bash -lc "source /opt/ros/foxy/setup.bash && python3 '$DIR/g1_pc2_sensor_stream.py' 19521" \
-    >"$LOG_DIR/sensor_stream.log" 2>&1 </dev/null &
+  nohup bash -lc "
+    set +u
+    source /opt/ros/foxy/setup.bash
+    [ -f \"\$HOME/cyclonedds_ws/install/setup.bash\" ] && source \"\$HOME/cyclonedds_ws/install/setup.bash\"
+    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    export CYCLONEDDS_URI=\"file://\$HOME/cyclonedds_ws/cyclonedds.xml\"
+    export LD_LIBRARY_PATH=\"/usr/local/lib:\${LD_LIBRARY_PATH:-}\"
+    exec python3 -u '$DIR/g1_pc2_sensor_stream.py' 19521
+  " >"$LOG_DIR/sensor_stream.log" 2>&1 </dev/null &
   sleep 1.5
   status_all
 }
@@ -52,7 +70,7 @@ status_all() {
 }
 
 case "${1:-status}" in
-  build)  build_vel_bridge ;;
+  build)  build_all ;;
   start)  start_all ;;
   stop)   stop_all ;;
   status) status_all ;;
