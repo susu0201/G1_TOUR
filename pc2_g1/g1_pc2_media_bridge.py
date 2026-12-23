@@ -320,18 +320,19 @@ class G1MediaBridge:
         except Exception:
             pass
 
-        # Playback state
-        self._play_q: "queue.Queue[Tuple[int, bytes]]" = queue.Queue(maxsize=64)
+        # Playback state (continuous stream_id across streaming chunks to eliminate 1s stutter)
+        self._play_q: "queue.Queue[Tuple[int, str, bytes]]" = queue.Queue(maxsize=128)
         self._play_gen: int = 0
         self._play_lock = threading.Lock()
         self._speaking: bool = False
         self._ignore_mic_until: float = 0.0
 
-        # Mic state (tuned for near-field G1 interaction + optional Silero VAD ONNX gate)
+        # Mic state (calibrated for 0.5-1.5m near-field G1 speech; rejects far-field lab chatter)
         self._mic_rms: int = 0
-        self._mic_enabled: bool = os.environ.get("G1_MIC_ENABLED", "0").strip().lower() in ("1", "true", "on", "yes")
-        self._mic_min_onset_rms: float = float(os.environ.get("G1_MIC_MIN_ONSET_RMS", "300"))
-        self._mic_min_peak_rms: float = float(os.environ.get("G1_MIC_MIN_PEAK_RMS", "360"))
+        self._mic_enabled: bool = os.environ.get("G1_MIC_ENABLED", "1").strip().lower() in ("1", "true", "on", "yes")
+        self._mic_min_onset_rms: float = float(os.environ.get("G1_MIC_MIN_ONSET_RMS", "520"))
+        self._mic_min_avg_rms: float = float(os.environ.get("G1_MIC_MIN_AVG_RMS", "420"))
+        self._mic_min_peak_sample: int = int(os.environ.get("G1_MIC_MIN_PEAK_SAMPLE", "2400"))
         self._silero_vad = _SileroVadHelper(Path(__file__).resolve().parent / "silero_vad.onnx")
         self._busy_question = threading.Event()
         self._last_mic_pkt: float = 0.0
@@ -352,7 +353,7 @@ class G1MediaBridge:
         for t in self._threads:
             t.start()
 
-    def enqueue_wav(self, wav_bytes: bytes, replace: bool = False) -> Dict[str, Any]:
+    def enqueue_wav(self, wav_bytes: bytes, replace: bool = False, turn_id: str = "") -> Dict[str, Any]:
         pcm = _decode_wav_to_pcm16_16k(wav_bytes)
         if not pcm:
             return {"ok": True, "bytes": 0}
@@ -370,7 +371,7 @@ class G1MediaBridge:
                     pass
             gen = self._play_gen
         try:
-            self._play_q.put((gen, pcm), timeout=1.0)
+            self._play_q.put((gen, str(turn_id or ""), pcm), timeout=1.0)
         except queue.Full:
             return {"ok": False, "error": "play_queue_full"}
         return {"ok": True, "bytes": len(pcm), "duration_s": round(len(pcm) / 32000.0, 2)}
@@ -392,45 +393,69 @@ class G1MediaBridge:
 
     def _playback_loop(self) -> None:
         chunk_bytes = 8000  # 0.25s of 16kHz 16-bit mono PCM
+        active_stream_id: Optional[str] = None
+        active_gen: int = -1
+        active_turn: str = ""
+        stream_t0: float = 0.0
+        stream_sent_bytes: int = 0
+
         while self.running.is_set():
+            # When mid-utterance, poll briefly so consecutive streaming TTS chunks glue together with 0ms gap
+            timeout_s = 0.12 if active_stream_id is not None else 0.35
             try:
-                gen, pcm = self._play_q.get(timeout=0.3)
+                gen, turn_id, pcm = self._play_q.get(timeout=timeout_s)
             except queue.Empty:
+                if active_stream_id is not None:
+                    now = time.monotonic()
+                    finish_t = stream_t0 + (stream_sent_bytes / 32000.0) + 0.18
+                    if now >= finish_t:
+                        active_stream_id = None
+                        stream_sent_bytes = 0
+                        self._speaking = False
+                        self._ignore_mic_until = now + 0.70
                 continue
+
             with self._play_lock:
                 if gen != self._play_gen:
+                    active_stream_id = None
+                    stream_sent_bytes = 0
                     continue
+
+            now = time.monotonic()
+            need_new_stream = (
+                active_stream_id is None
+                or gen != active_gen
+                or (turn_id and active_turn and turn_id != active_turn)
+                or now > (stream_t0 + (stream_sent_bytes / 32000.0) + 0.40)
+            )
+            if need_new_stream:
+                active_stream_id = f"g1_{int(time.time() * 1000)}"
+                active_gen = gen
+                active_turn = turn_id
+                stream_t0 = now
+                stream_sent_bytes = 0
+
             self._speaking = True
-            stream_id = f"g1_{int(time.time() * 1000)}"
-            t_start = time.monotonic()
-            sent_bytes = 0
-            aborted = False
             try:
                 for off in range(0, len(pcm), chunk_bytes):
                     with self._play_lock:
                         if gen != self._play_gen or not self.running.is_set():
-                            aborted = True
+                            active_stream_id = None
+                            stream_sent_bytes = 0
                             break
                     part = pcm[off : off + chunk_bytes]
-                    self.audio.command(f"PLAY {stream_id} {len(part)}", part)
-                    sent_bytes += len(part)
-                    # Pace slightly ahead of real-time so audio_bridge buffer stays smooth without overflow
-                    expected_t = t_start + max(0.0, (sent_bytes / 32000.0) - 0.35)
+                    self.audio.command(f"PLAY {active_stream_id} {len(part)}", part)
+                    stream_sent_bytes += len(part)
+                    # Keep ~0.45s buffered ahead inside Unitree AudioClient for zero underruns
+                    expected_t = stream_t0 + max(0.0, (stream_sent_bytes / 32000.0) - 0.45)
                     wait_s = expected_t - time.monotonic()
                     if wait_s > 0.0:
-                        time.sleep(min(wait_s, 0.25))
-                if not aborted:
-                    finish_t = t_start + (sent_bytes / 32000.0) + 0.15
-                    while time.monotonic() < finish_t and self.running.is_set():
-                        with self._play_lock:
-                            if gen != self._play_gen:
-                                break
-                        time.sleep(0.03)
+                        time.sleep(min(wait_s, 0.20))
             except Exception as exc:
                 print(f"[g1_pc2_media_bridge] playback warn: {exc}", flush=True)
-            finally:
-                if self._play_q.empty():
-                    self._speaking = False
+                active_stream_id = None
+                stream_sent_bytes = 0
+                self._speaking = False
                 self._ignore_mic_until = time.monotonic() + 0.70
 
     def _ask_console(self, pcm: bytes) -> None:
@@ -545,9 +570,14 @@ class G1MediaBridge:
                     if quiet_frames >= 25 or len(utterance) >= 750:
                         if voice_frames >= 14:
                             pcm_copy = b"".join(utterance)
-                            peak_rms = max(audioop.rms(f, 2) for f in utterance)
+                            avg_rms = audioop.rms(pcm_copy, 2)
+                            peak_sample = audioop.max(pcm_copy, 2)
                             vad_p = self._silero_vad.speech_prob(pcm_copy) if self._silero_vad.enabled else 1.0
-                            if peak_rms >= self._mic_min_peak_rms and vad_p >= 0.42:
+                            if (
+                                avg_rms >= self._mic_min_avg_rms
+                                and peak_sample >= self._mic_min_peak_sample
+                                and vad_p >= 0.42
+                            ):
                                 self._busy_question.set()
                                 threading.Thread(target=self._ask_console, args=(pcm_copy,), daemon=True).start()
                             else:
@@ -645,6 +675,8 @@ class G1MediaBridge:
             "utterances_filtered": self._utterances_filtered,
             "silero_vad_enabled": self._silero_vad.enabled,
             "mic_min_onset_rms": self._mic_min_onset_rms,
+            "mic_min_avg_rms": self._mic_min_avg_rms,
+            "mic_min_peak_sample": self._mic_min_peak_sample,
             "camera_ok": self._camera_ok,
             "camera_frames_sent": self._camera_frames_sent,
             "camera_error": self._camera_error,
@@ -691,7 +723,11 @@ def _make_handler(bridge: G1MediaBridge):
                     return
                 try:
                     wav_bytes = base64.b64decode(wav_b64)
-                    res = bridge.enqueue_wav(wav_bytes, replace=bool(data.get("replace", False)))
+                    res = bridge.enqueue_wav(
+                        wav_bytes,
+                        replace=bool(data.get("replace", False)),
+                        turn_id=str(data.get("turn_id") or ""),
+                    )
                     self._send_json(200, res)
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})

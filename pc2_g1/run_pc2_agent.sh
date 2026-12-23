@@ -63,7 +63,7 @@ start_all() {
     exec python3 -u '$DIR/g1_pc2_sensor_stream.py' 19521
   " >"$LOG_DIR/sensor_stream.log" 2>&1 </dev/null &
   CONSOLE_URL="${CONSOLE_URL:-http://192.168.1.107:8090}"
-  G1_MIC_ENABLED="${G1_MIC_ENABLED:-0}"
+  G1_MIC_ENABLED="${G1_MIC_ENABLED:-1}"
   nohup env G1_MIC_ENABLED="$G1_MIC_ENABLED" python3 -u "$DIR/g1_pc2_media_bridge.py" "$CONSOLE_URL" 19522 >"$LOG_DIR/media_bridge.log" 2>&1 </dev/null &
   sleep 2.0
   status_all
