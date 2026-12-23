@@ -165,8 +165,11 @@ class G1TourBridgeNode(Node):
         self._media_health: Dict[str, Any] = {}
         self._tts_q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=128)
         self._gesture_seq: int = 0
+        self._last_gesture_name: str = ""
+        self._last_gesture_id: int = -1
         self._last_gesture_status: str = "idle"
         self._last_gesture_mono: float = 0.0
+        self._last_gesture_wall_ts: float = 0.0
         self._release_timer: Optional[threading.Timer] = None
         self._stop_threads = threading.Event()
 
@@ -362,7 +365,10 @@ class G1TourBridgeNode(Node):
                 return False, f"手势已锁定（请先在控制台解锁手势，目标动作 {name_or_id} -> id={gid}）"
             self._gesture_seq += 1
             seq = self._gesture_seq
+            self._last_gesture_name = str(name_or_id)
+            self._last_gesture_id = gid
             self._last_gesture_mono = time.monotonic()
+            self._last_gesture_wall_ts = time.time()
             self._last_gesture_status = f"sent:{name_or_id}(id={gid},seq={seq})"
             if self._release_timer is not None:
                 self._release_timer.cancel()
@@ -968,13 +974,40 @@ class G1TourBridgeNode(Node):
                 "localization_valid": loc_valid,
                 "ts": round(time.time(), 3),
             }
+            tour_stops_ui = [
+                {
+                    "poi_id": str(w.get("poi_id") or f"wp_{i + 1}"),
+                    "name": str(w.get("label") or f"站点#{i + 1}"),
+                    "room_id": str(w.get("room_id") or ""),
+                    "status": "done" if i < self._wp_index else ("active" if i == self._wp_index else "pending"),
+                    "x": float(w["x"]),
+                    "y": float(w["y"]),
+                    "yaw": float(w.get("yaw", 0.0)),
+                }
+                for i, w in enumerate(self._waypoints)
+            ] if self._tour_active else []
             tour_progress = {
                 "active": self._tour_active,
-                "paused": self._tour_paused,
-                "current_index": self._wp_index + 1 if self._waypoints else 0,
-                "total": len(self._waypoints),
-                "current_label": str(self._waypoints[self._wp_index].get("label", "")) if (self._waypoints and self._wp_index < len(self._waypoints)) else "",
+                "route_id": "",
+                "route_name": "G1 18F 导览",
+                "stop_index": self._wp_index if self._tour_active else 0,
+                "total_stops": len(tour_stops_ui),
+                "completed_stops": self._wp_index if self._tour_active else 0,
+                "stops": tour_stops_ui,
             }
+            last_gesture_rpc = (
+                {
+                    "gesture_id": self._last_gesture_name,
+                    "area": 1,
+                    "motion": self._last_gesture_id,
+                    "ok": int(bs.get("gesture_ret", 0)) == 0,
+                    "code": int(bs.get("gesture_ret", 0)),
+                    "detail": self._last_gesture_status,
+                    "ts": round(self._last_gesture_wall_ts, 3),
+                }
+                if self._last_gesture_name
+                else None
+            )
             telemetry = {
                 "backend": "g1_tour_bridge",
                 "agent_run_mode": "only_voice",
@@ -1005,7 +1038,7 @@ class G1TourBridgeNode(Node):
                 "speaker_volume": self._speaker_volume,
                 "speaking": self._speaking,
                 "auto_speaking_gestures": True,
-                "last_gesture_rpc_status": f"{self._last_gesture_status}|pc2_ret={bs.get('gesture_ret', 0)}",
+                "last_gesture_rpc_status": last_gesture_rpc,
                 "tour_progress": tour_progress,
                 "rc_override": bool(bs.get("rc_override", False)),
                 "pc2_connected": bool(bs.get("pc2_connected", False)),
