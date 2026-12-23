@@ -31,7 +31,7 @@ class G1CmdVelBridgeNode(Node):
         self.declare_parameter("pc2_vel_port", 19520)
         self.declare_parameter("max_vx", 0.35)
         self.declare_parameter("min_vx", -0.12)
-        self.declare_parameter("max_vy", 0.0)
+        self.declare_parameter("max_vy", 0.12)
         self.declare_parameter("max_wz", 0.50)
         self.declare_parameter("spin_deadband_lift", 0.16)
         self.declare_parameter("watchdog_timeout_s", 0.80)
@@ -165,7 +165,7 @@ class G1CmdVelBridgeNode(Node):
         wz = max(-self.max_wz, min(self.max_wz, wz))
 
         # Lift tiny pure-spin commands above G1 biped angular stepping deadband
-        if abs(vx) < 0.02 and 0.04 < abs(wz) < self.spin_deadband_lift:
+        if abs(vx) < 0.02 and abs(vy) < 0.02 and 0.04 < abs(wz) < self.spin_deadband_lift:
             wz = math.copysign(self.spin_deadband_lift, wz)
 
         reason = "ok"
