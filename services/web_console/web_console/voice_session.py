@@ -108,6 +108,13 @@ class VoiceSession:
                     self._last_unwoken_text = ''
                     return 'wake', ''
                 return 'ignore', ''
+            # Conservative isolated-filler filter when hands-free (prevents lab chatter/noise hallucinations)
+            compact = re.sub(r'[\W_]+', '', text.lower())
+            if not match and (
+                compact in ('啊', '嗯', '哦', '噢', '呃', '额', '唔', '哎', '诶', '呀', '把', '有', '可', '是', '好', '对', '行', 'yeah', 'yep', 'ok', 'okay', 'いや')
+                or re.fullmatch(r'(?:嗯|啊|呃|额|哦|噢|唔|哎|诶|呀|uh|um|hm|hmm|ah)+', compact)
+            ):
+                return 'ignore', ''
             if self._wake_word_required and not match and self._remaining <= 0:
                 self._last_unwoken_text = text[:40]
                 self._last_unwoken_ts = time.monotonic()

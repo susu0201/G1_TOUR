@@ -115,6 +115,7 @@ case "${cmd}" in
               CONSOLE_PORT='${PORT}' \
               CONSOLE_BRIDGE_MODE='${bridge_mode}' \
               X2_NAV_BACKEND='nav2' \
+              X2_WAKE_WORD='小宇' \
               ROBOT_TYPE='g1' \
               ENABLE_LOCOMOTION=false \
               ENABLE_GESTURES=false \

@@ -96,14 +96,17 @@ case "${cmd}" in
         ${EXTRA_LLAMA_ARGS} \
         --host 0.0.0.0 --port 8110 > '${LOG_DIR}/llama_server.log' 2>&1"
 
-    echo "[g1_brain] Starting SenseVoiceSmall + CosyVoice2 speech_service on :8115..."
+    echo "[g1_brain] Starting SeACo-Paraformer-large (hotwords+VAD) + CosyVoice2 speech_service on :8115..."
     docker exec -d "${CONTAINER}" bash -lc \
       "cd '${ROOT}' && \
        export AGIBOT_PROJECT_ROOT='${ROOT}' \
               AGIBOT_TOUR_GUIDE_ROOT='${ROOT}' \
               MODELSCOPE_CACHE='${ROOT}/models/modelscope_cache' \
               HF_HOME='${ROOT}/models/hf_cache' \
-              ASR_ENGINE=sensevoice \
+              ASR_ENGINE=paraformer \
+              PARAFORMER_MODEL_DIR='${ROOT}/models/paraformer_contextual' \
+              PARAFORMER_ENABLE_FSMN_VAD=1 \
+              ASR_HOTWORDS='小宇 宇树 宇树G1 具身智能 空间智能 机械臂 机器狗 灵巧手 1801' \
               PYTHONPATH='${ROOT}/services/brain_server' && \
        exec /opt/venvs/modular/bin/python -m uvicorn brain_server.speech_service:app --host 0.0.0.0 --port 8115 > '${LOG_DIR}/speech_service.log' 2>&1"
 

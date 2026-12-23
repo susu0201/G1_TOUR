@@ -39,6 +39,64 @@ import wave
 import numpy as np
 
 
+def _is_isolated_filler(text: str) -> bool:
+    """Reject isolated filler/noise recognitions when hands-free."""
+    import re, unicodedata
+    compact = re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(text or "")).casefold())
+    if not compact:
+        return True
+    if compact in {"啊", "嗯", "哦", "噢", "呃", "额", "唔", "哎", "诶", "呀", "把", "有", "可", "是", "好", "对", "行", "yeah", "ok", "okay", "いや"}:
+        return True
+    return False
+
+
+class _SileroVadHelper:
+    """Optional lightweight Silero VAD ONNX neural speech gate (gracefully falls back to RMS if unavailable)."""
+
+    def __init__(self, onnx_path: Path) -> None:
+        self._sess = None
+        self._state = None
+        if not onnx_path.is_file():
+            return
+        try:
+            import onnxruntime as ort  # type: ignore
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
+            self._sess = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"])
+            self.reset()
+            print(f"[g1_pc2_media_bridge] Silero VAD ONNX enabled ({onnx_path.name})", flush=True)
+        except Exception as exc:
+            print(f"[g1_pc2_media_bridge] Silero VAD ONNX unavailable, using enhanced RMS VAD ({exc})", flush=True)
+            self._sess = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._sess is not None
+
+    def reset(self) -> None:
+        if self._sess is not None:
+            self._state = np.zeros((2, 1, 128), dtype=np.float32)
+
+    def speech_prob(self, pcm_16k: bytes) -> float:
+        if self._sess is None or not pcm_16k:
+            return 1.0
+        samples = np.frombuffer(pcm_16k, dtype="<i2").astype(np.float32) / 32768.0
+        if len(samples) < 512:
+            return 1.0
+        self.reset()
+        max_p = 0.0
+        sr = np.array(16000, dtype=np.int64)
+        for off in range(0, len(samples) - 511, 512):
+            chunk = samples[off : off + 512].reshape(1, 512)
+            out, self._state = self._sess.run(None, {"input": chunk, "state": self._state, "sr": sr})
+            p = float(out[0, 0])
+            if p > max_p:
+                max_p = p
+        return max_p
+
+
 def _soft_limit_pcm16(pcm: bytes) -> bytes:
     if not pcm:
         return pcm
@@ -269,12 +327,16 @@ class G1MediaBridge:
         self._speaking: bool = False
         self._ignore_mic_until: float = 0.0
 
-        # Mic state
+        # Mic state (tuned for near-field G1 interaction + optional Silero VAD ONNX gate)
         self._mic_rms: int = 0
         self._mic_enabled: bool = True
+        self._mic_min_onset_rms: float = float(os.environ.get("G1_MIC_MIN_ONSET_RMS", "300"))
+        self._mic_min_peak_rms: float = float(os.environ.get("G1_MIC_MIN_PEAK_RMS", "360"))
+        self._silero_vad = _SileroVadHelper(Path(__file__).resolve().parent / "silero_vad.onnx")
         self._busy_question = threading.Event()
         self._last_mic_pkt: float = 0.0
         self._utterances_sent: int = 0
+        self._utterances_filtered: int = 0
 
         # Camera state
         self._camera_ok: bool = False
@@ -466,25 +528,30 @@ class G1MediaBridge:
                         voice_frames = quiet_frames = onset = 0
                         continue
 
-                    voiced = rms > max(180.0, min(noise * 3.0, 1200.0))
+                    voiced = rms > max(self._mic_min_onset_rms, min(noise * 3.0, 1400.0))
                     if not voiced and not utterance:
                         noise = noise * 0.98 + rms * 0.02
                     if not utterance:
                         pre.append(frame)
                         onset = onset + 1 if voiced else 0
-                        if onset >= 3:
+                        if onset >= 4:
                             utterance = list(pre)
-                            voice_frames = 3
+                            voice_frames = 4
                         continue
 
                     utterance.append(frame)
                     voice_frames += int(voiced)
                     quiet_frames = 0 if voiced else quiet_frames + 1
                     if quiet_frames >= 25 or len(utterance) >= 750:
-                        if voice_frames >= 10:
-                            self._busy_question.set()
+                        if voice_frames >= 14:
                             pcm_copy = b"".join(utterance)
-                            threading.Thread(target=self._ask_console, args=(pcm_copy,), daemon=True).start()
+                            peak_rms = max(audioop.rms(f, 2) for f in utterance)
+                            vad_p = self._silero_vad.speech_prob(pcm_copy) if self._silero_vad.enabled else 1.0
+                            if peak_rms >= self._mic_min_peak_rms and vad_p >= 0.42:
+                                self._busy_question.set()
+                                threading.Thread(target=self._ask_console, args=(pcm_copy,), daemon=True).start()
+                            else:
+                                self._utterances_filtered += 1
                         pre.clear()
                         utterance.clear()
                         voice_frames = quiet_frames = onset = 0
@@ -575,6 +642,9 @@ class G1MediaBridge:
             "mic_enabled": self._mic_enabled,
             "mic_active": (time.monotonic() - self._last_mic_pkt) < 3.0,
             "utterances_sent": self._utterances_sent,
+            "utterances_filtered": self._utterances_filtered,
+            "silero_vad_enabled": self._silero_vad.enabled,
+            "mic_min_onset_rms": self._mic_min_onset_rms,
             "camera_ok": self._camera_ok,
             "camera_frames_sent": self._camera_frames_sent,
             "camera_error": self._camera_error,
