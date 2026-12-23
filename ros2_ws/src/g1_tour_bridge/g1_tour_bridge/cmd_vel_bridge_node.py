@@ -57,6 +57,9 @@ class G1CmdVelBridgeNode(Node):
         self._last_cmd_mono: float = -1e9
         self._enable_locomotion: bool = False
         self._estop: bool = False
+        self._localization_valid: bool = self.mode == "sim"
+        self._loc_valid_last_mono: float = time.monotonic() if self.mode == "sim" else -1e9
+        self._teleop_active: bool = False
         self._front_obstacle_m: Optional[float] = None
         self._front_close_streak: int = 0
         self._last_reason: str = "locomotion_locked"
@@ -108,6 +111,13 @@ class G1CmdVelBridgeNode(Node):
                     self._enable_locomotion = bool(data["enable_locomotion"])
                 if "hard_brake_enabled" in data:
                     self.hard_brake_enabled = bool(data["hard_brake_enabled"])
+                if "teleop_active" in data:
+                    self._teleop_active = bool(data["teleop_active"])
+                if "localization_valid" in data:
+                    lv = bool(data["localization_valid"])
+                    self._localization_valid = lv
+                    if lv:
+                        self._loc_valid_last_mono = time.monotonic()
         except Exception:
             return
 
@@ -156,6 +166,13 @@ class G1CmdVelBridgeNode(Node):
             return 0.0, 0.0, 0.0, "locomotion_locked"
         if self.mode == "live" and self._pc2_rc_override:
             return 0.0, 0.0, 0.0, "rc_override"
+        if (
+            self.mode == "live"
+            and not self._teleop_active
+            and not self._localization_valid
+            and (now - self._loc_valid_last_mono) > 0.8
+        ):
+            return 0.0, 0.0, 0.0, "localization_lost"
         if (now - self._last_cmd_mono) > self.watchdog_timeout_s:
             return 0.0, 0.0, 0.0, "idle"
 

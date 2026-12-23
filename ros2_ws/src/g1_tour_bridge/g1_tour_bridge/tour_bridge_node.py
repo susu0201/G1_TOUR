@@ -71,6 +71,7 @@ class G1TourBridgeNode(Node):
         self._target_pose: Optional[Dict[str, float]] = None
         self._distance_remaining_m: float = 0.0
         self._odom_last_mono: float = -1e9
+        self._reloc_last_mono: float = -1e9
         self._relocalized: bool = False
         self._bridge_status: Dict[str, Any] = {}
 
@@ -129,8 +130,16 @@ class G1TourBridgeNode(Node):
             if isinstance(data, dict):
                 with self._lock:
                     self._relocalized = bool(data.get("relocalized", False))
+                    self._reloc_last_mono = time.monotonic()
         except Exception:
             pass
+
+    def _is_localization_valid_locked(self, now: float) -> bool:
+        if self.mode == "sim":
+            return True
+        odom_fresh = (now - self._odom_last_mono) <= 1.5
+        reloc_fresh = (now - self._reloc_last_mono) <= 2.5
+        return bool(self._relocalized and odom_fresh and reloc_fresh)
 
     def _on_bridge_status(self, msg: String) -> None:
         try:
@@ -186,6 +195,10 @@ class G1TourBridgeNode(Node):
         self._publish_zero_vel()
 
     def _send_single_nav2_goal(self, x: float, y: float, yaw: float, label: str = "") -> Tuple[bool, str]:
+        with self._lock:
+            loc_ok = self._is_localization_valid_locked(time.monotonic())
+        if not loc_ok:
+            return False, "定位未就绪或正在重定位，请等待定位收敛变绿后再出发"
         if not self._nav_client.wait_for_server(timeout_sec=1.5):
             return False, "Nav2 /navigate_to_pose 服务未就绪"
 
@@ -551,12 +564,15 @@ class G1TourBridgeNode(Node):
         now = time.monotonic()
         with self._lock:
             odom_fresh = (now - self._odom_last_mono) <= 1.5
+            loc_valid = self._is_localization_valid_locked(now)
             bs = dict(self._bridge_status)
             safety_payload = {
                 "estop": self._estop,
                 "enable_locomotion": self._enable_locomotion,
                 "hard_brake_enabled": self._hard_brake_enabled,
                 "nav_active": self._nav_active,
+                "teleop_active": self._teleop_twist is not None,
+                "localization_valid": loc_valid,
                 "ts": round(time.time(), 3),
             }
             telemetry = {
@@ -567,7 +583,7 @@ class G1TourBridgeNode(Node):
                 "robot_pose": dict(self._pose),
                 "target_pose": dict(self._target_pose) if self._target_pose else None,
                 "distance_remaining_m": self._distance_remaining_m,
-                "localization_valid": bool(self._relocalized and odom_fresh),
+                "localization_valid": loc_valid,
                 "odom_valid": odom_fresh,
                 "odom_source": "prior_reloc",
                 "planner_online": True,

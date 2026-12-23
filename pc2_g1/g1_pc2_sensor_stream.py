@@ -12,6 +12,7 @@ Automatically accepts reconnections from 5090 without restarting PC2.
 from __future__ import annotations
 
 import math
+import queue
 import socket
 import struct
 import sys
@@ -41,6 +42,7 @@ class SensorStreamer:
         self._prev_ns: int = 0
         self._seq: int = 0
         self._stop = threading.Event()
+        self._send_q: "queue.Queue[Tuple[socket.socket, bytes]]" = queue.Queue(maxsize=30)
 
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -49,14 +51,38 @@ class SensorStreamer:
         self._srv.settimeout(1.0)
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._accept_thread.start()
+        self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
+        self._sender_thread.start()
         print(f"[g1_pc2_sensor_stream] Listening on TCP {self.host}:{self.port}", flush=True)
+
+    def _sender_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, payload = self._send_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            with self._lock:
+                if self._client is not conn:
+                    continue
+            try:
+                conn.sendall(payload)
+            except Exception as exc:
+                print(f"[g1_pc2_sensor_stream] client disconnected ({exc})", flush=True)
+                with self._lock:
+                    if self._client is conn:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        self._client = None
 
     def _accept_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 conn, addr = self._srv.accept()
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                conn.settimeout(2.0)
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                conn.settimeout(5.0)
                 print(f"[g1_pc2_sensor_stream] 5090 client connected from {addr}", flush=True)
                 with self._lock:
                     if self._client is not None:
@@ -69,6 +95,11 @@ class SensorStreamer:
                     self._prev_ns = 0
                     self._seq = 0
                     self._imu.clear()
+                while not self._send_q.empty():
+                    try:
+                        self._send_q.get_nowait()
+                    except queue.Empty:
+                        break
             except socket.timeout:
                 continue
             except Exception as exc:
@@ -144,17 +175,15 @@ class SensorStreamer:
             meta = META_STRUCT.pack((ot - self._first_ns) * 1e-9, ox, oy, oyaw, *gravity)
             payload = head + angular.tobytes() + pts.astype("<f4").tobytes() + meta
 
+        if self._send_q.full():
+            try:
+                self._send_q.get_nowait()
+            except queue.Empty:
+                pass
         try:
-            conn.sendall(payload)
-        except Exception as exc:
-            print(f"[g1_pc2_sensor_stream] client disconnected ({exc})", flush=True)
-            with self._lock:
-                if self._client is conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-                    self._client = None
+            self._send_q.put_nowait((conn, payload))
+        except queue.Full:
+            pass
 
     def close(self) -> None:
         self._stop.set()

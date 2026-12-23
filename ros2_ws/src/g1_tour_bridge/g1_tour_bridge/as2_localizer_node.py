@@ -117,6 +117,7 @@ class G1As2LocalizerNode(Node):
         self._wz = 0.0
 
         self._relocalized = self.mode == "sim"
+        self._last_tracker_mono = time.monotonic() if self.mode == "sim" else -1e9
         self._inlier_ratio = 0.95 if self.mode == "sim" else 0.0
         self._rmse_m = 0.015 if self.mode == "sim" else 99.0
         self._matched = 500 if self.mode == "sim" else 0
@@ -254,7 +255,9 @@ class G1As2LocalizerNode(Node):
             x, y, z = self._pose_x, self._pose_y, self._pose_z
             roll, pitch, yaw = self._pose_roll, self._pose_pitch, self._pose_yaw
             vx, vy, wz = self._vx, self._vy, self._wz
-            reloc = self._relocalized
+            reloc = self._relocalized if self.mode == "sim" else (
+                self._relocalized and (now_mono - self._last_tracker_mono) <= 1.5
+            )
 
         stamp = self.get_clock().now().to_msg()
         qx, qy, qz, qw = quat_from_rpy(0.0, 0.0, yaw)
@@ -297,15 +300,19 @@ class G1As2LocalizerNode(Node):
             self._odom_pub.publish(odom)
 
     def _tick_reloc_status_2hz(self) -> None:
+        now_mono = time.monotonic()
         with self._lock:
+            loc_ok = bool(self._relocalized) if self.mode == "sim" else bool(
+                self._relocalized and (now_mono - self._last_tracker_mono) <= 1.5
+            )
             payload = {
-                "relocalized": bool(self._relocalized),
+                "relocalized": loc_ok,
                 "inlier_ratio": round(float(self._inlier_ratio), 3),
                 "rmse_m": round(float(self._rmse_m), 4),
                 "matched": int(self._matched),
                 "map_path": self._prior_map_path,
                 "mode": "prior_reloc",
-                "state": "localized" if self._relocalized else "relocalizing",
+                "state": "localized" if loc_ok else "relocalizing",
                 "detail": self._status_msg,
             }
         self._reloc_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
@@ -351,6 +358,30 @@ class G1As2LocalizerNode(Node):
 
     # -------------------- LIVE AS2 TRACKING ENGINE --------------------
 
+    @staticmethod
+    def _shift_raw_frame(raw_frame: bytes, t0: float) -> bytes:
+        """Shift recv/stamp/end and IMU timestamps by -t0 so tracker always sees a clean t>=0 warmup."""
+        recv_t, stamp_t, end_t, m_imu, n_pts = PACK_STRUCT.unpack_from(raw_frame, 0)
+        new_head = PACK_STRUCT.pack(recv_t - t0, stamp_t - t0, end_t - t0, m_imu, n_pts)
+        imu_end = PACK_STRUCT.size + m_imu * 32
+        if m_imu > 0:
+            imu = np.frombuffer(raw_frame, dtype="<f8", count=m_imu * 4, offset=PACK_STRUCT.size).reshape(-1, 4).copy()
+            imu[:, 0] -= t0
+            imu_bytes = imu.tobytes()
+        else:
+            imu_bytes = b""
+        return new_head + imu_bytes + raw_frame[imu_end:]
+
+    @staticmethod
+    def _count_warmup_imu(frames: List[Any], t0: float) -> int:
+        cnt = 0
+        for item in frames:
+            imu = item[3]
+            if len(imu) > 0:
+                t_rel = imu[:, 0] - t0
+                cnt += int(np.count_nonzero((t_rel >= 0.5) & (t_rel < 9.0)))
+        return cnt
+
     def _run_global_registration(self, frames: List[Tuple[bytes, float, float, np.ndarray, np.ndarray, Tuple[float, ...]]]) -> Optional[np.ndarray]:
         if self.as2_reg_dir not in sys.path:
             sys.path.insert(0, self.as2_reg_dir)
@@ -369,6 +400,7 @@ class G1As2LocalizerNode(Node):
             reg.root = map_pcd.parent
             reg.prepare(map_pcd.read_bytes())
             ts = np.array([f[2] for f in frames], dtype=np.float64)
+            ts = ts - ts[0]  # Normalize window to start at t=0.0 so retries match [0.4..6.8] windows
             pts_list = [f[4][:, :3] for f in frames]
             gravity = np.asarray([f[5][4:7] for f in frames], dtype=np.float64)
             ds = {
@@ -423,7 +455,8 @@ class G1As2LocalizerNode(Node):
                     with self._lock:
                         self._status_msg = f"connecting {self.pc2_host}:{self.pc2_sensor_port}"
                     sock = socket.create_connection((self.pc2_host, self.pc2_sensor_port), timeout=5.0)
-                    sock.settimeout(3.0)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                    sock.settimeout(5.0)
                     self.get_logger().info(f"Connected to PC2 sensor stream {self.pc2_host}:{self.pc2_sensor_port}")
 
                     # Drain TCP packets in a dedicated thread so registration never backs up socket
@@ -455,7 +488,12 @@ class G1As2LocalizerNode(Node):
                     r_thr = threading.Thread(target=_reader, daemon=True)
                     r_thr.start()
 
-                    # Wait for either an operator /initialpose seed or ~6s of frames for global registration
+                    with self._lock:
+                        self._relocalized = False
+                        self._status_msg = "warming_up_for_reloc"
+
+                    # Collect a clean >=9.3s warmup buffer (>=1250 IMU samples in [0.5, 9.0))
+                    # so both registration.register() and C++ tracker gyro-bias init always succeed.
                     warmup_buf: List[Any] = []
                     seed_matrix: Optional[np.ndarray] = None
                     with self._lock:
@@ -463,11 +501,13 @@ class G1As2LocalizerNode(Node):
                             seed_matrix = self._pending_seed_matrix.copy()
                             self._pending_seed_matrix = None
 
-                    while seed_matrix is None and not self._stop_event.is_set():
-                        item = pkt_q.get(timeout=4.0)
+                    while not self._stop_event.is_set():
+                        item = pkt_q.get(timeout=5.0)
                         if isinstance(item, Exception):
                             raise item
                         warmup_buf.append(item)
+                        if len(warmup_buf) > 120:
+                            warmup_buf = warmup_buf[-110:]
                         # Always keep publishing live obstacle cloud even during reloc warmup
                         self._publish_obstacles_from_livox(item[4], None)
 
@@ -475,25 +515,35 @@ class G1As2LocalizerNode(Node):
                             if self._pending_seed_matrix is not None:
                                 seed_matrix = self._pending_seed_matrix.copy()
                                 self._pending_seed_matrix = None
-                                break
-                        if len(warmup_buf) >= 85 and warmup_buf[-1][1] >= 9.1:
+
+                        t0_cand = warmup_buf[0][2] - 0.05
+                        span = warmup_buf[-1][1] - t0_cand
+                        imu_ok = (len(warmup_buf) >= 92 and span >= 9.3 and self._count_warmup_imu(warmup_buf, t0_cand) >= 1250)
+                        if seed_matrix is not None and imu_ok:
+                            break
+                        if seed_matrix is None and imu_ok:
                             with self._lock:
                                 self._status_msg = "running_global_registration"
                             seed_matrix = self._run_global_registration(warmup_buf)
-                            if seed_matrix is None:
-                                warmup_buf = warmup_buf[-25:]
+                            if seed_matrix is not None:
+                                break
+                            # Keep recent ~3s tail; span will cleanly rebuild to >=9.3s before next retry
+                            warmup_buf = warmup_buf[-30:]
 
                     if seed_matrix is None:
                         stop_reader.set()
                         continue
 
+                    tracker_t0 = warmup_buf[0][2] - 0.05
                     proc = self._spawn_tracker(workdir, seed_matrix)
                     self._reseed_event.clear()
                     self._global_reloc_event.clear()
                     assert proc.stdin is not None
                     for pkt in warmup_buf[:-1]:
-                        proc.stdin.write(pkt[0])
+                        proc.stdin.write(self._shift_raw_frame(pkt[0], tracker_t0))
                     proc.stdin.flush()
+                    # Maintain a rolling ~10.5s buffer so mid-session /initialpose can reseed tracker cleanly
+                    ring_buf: List[Any] = list(warmup_buf[-110:])
                     # Put the final warmup packet at the front of the live processing loop
                     first_pending: Optional[Any] = warmup_buf[-1]
 
@@ -506,23 +556,43 @@ class G1As2LocalizerNode(Node):
                                 self._pending_seed_matrix = None
                             if self._global_reloc_event.is_set() or new_seed is None:
                                 self._global_reloc_event.clear()
+                                with self._lock:
+                                    self._relocalized = False
                                 break  # Break inner loop to run fresh global registration
-                            if proc is not None:
-                                proc.kill()
-                                proc.wait(timeout=2)
-                            proc = self._spawn_tracker(workdir, new_seed)
-                            self.get_logger().info("Restarted AS2 tracker with new /initialpose seed")
+                            cand_t0 = ring_buf[0][2] - 0.05 if ring_buf else 0.0
+                            if len(ring_buf) >= 92 and (ring_buf[-1][1] - cand_t0) >= 9.3 and self._count_warmup_imu(ring_buf, cand_t0) >= 1250:
+                                if proc is not None:
+                                    proc.kill()
+                                    proc.wait(timeout=2)
+                                tracker_t0 = cand_t0
+                                proc = self._spawn_tracker(workdir, new_seed)
+                                assert proc.stdin is not None
+                                for pkt in ring_buf[:-1]:
+                                    proc.stdin.write(self._shift_raw_frame(pkt[0], tracker_t0))
+                                proc.stdin.flush()
+                                first_pending = ring_buf[-1]
+                                prev_pose = None
+                                self.get_logger().info("Restarted AS2 tracker with new /initialpose seed (clean rolling warmup)")
+                            else:
+                                with self._lock:
+                                    self._pending_seed_matrix = new_seed
+                                    self._relocalized = False
+                                break
 
                         if first_pending is not None:
                             item = first_pending
                             first_pending = None
                         else:
-                            item = pkt_q.get(timeout=4.0)
+                            item = pkt_q.get(timeout=5.0)
+                            if not isinstance(item, Exception):
+                                ring_buf.append(item)
+                                if len(ring_buf) > 120:
+                                    ring_buf = ring_buf[-110:]
                         if isinstance(item, Exception):
                             raise item
                         raw_frame, _recv_t, stamp_t, _imu, pts, _odom_meta = item
                         assert proc.stdin is not None and proc.stdout is not None
-                        proc.stdin.write(raw_frame)
+                        proc.stdin.write(self._shift_raw_frame(raw_frame, tracker_t0))
                         proc.stdin.flush()
                         line = proc.stdout.readline()
                         if not line:
@@ -552,6 +622,7 @@ class G1As2LocalizerNode(Node):
                         prev_pose = (stamp_t, bx, by, byaw)
 
                         good = state_code == 1 and hit_ratio >= 0.50 and matched_cnt >= 45
+                        now_mono = time.monotonic()
                         with self._lock:
                             self._pose_x = bx
                             self._pose_y = by
@@ -563,6 +634,8 @@ class G1As2LocalizerNode(Node):
                             self._vy = 0.0
                             self._wz = wz_est
                             self._relocalized = good
+                            if good:
+                                self._last_tracker_mono = now_mono
                             self._inlier_ratio = hit_ratio
                             self._rmse_m = max(0.01, (1.0 - hit_ratio) * 0.12)
                             self._matched = matched_cnt
