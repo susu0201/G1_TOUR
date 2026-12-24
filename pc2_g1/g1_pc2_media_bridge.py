@@ -342,12 +342,12 @@ class G1MediaBridge:
         self._speaking: bool = False
         self._ignore_mic_until: float = 0.0
 
-        # Mic state (calibrated for 0.5-1.5m near-field G1 speech; rejects far-field lab chatter)
+        # Mic state (far-field friendly 0.5-3m pickup; anti-chatter is handled by wake-word mode "小宇")
         self._mic_rms: int = 0
         self._mic_enabled: bool = os.environ.get("G1_MIC_ENABLED", "1").strip().lower() in ("1", "true", "on", "yes")
-        self._mic_min_onset_rms: float = float(os.environ.get("G1_MIC_MIN_ONSET_RMS", "520"))
-        self._mic_min_avg_rms: float = float(os.environ.get("G1_MIC_MIN_AVG_RMS", "420"))
-        self._mic_min_peak_sample: int = int(os.environ.get("G1_MIC_MIN_PEAK_SAMPLE", "2400"))
+        self._mic_min_onset_rms: float = float(os.environ.get("G1_MIC_MIN_ONSET_RMS", "280"))
+        self._mic_min_avg_rms: float = float(os.environ.get("G1_MIC_MIN_AVG_RMS", "200"))
+        self._mic_min_peak_sample: int = int(os.environ.get("G1_MIC_MIN_PEAK_SAMPLE", "1200"))
         self._silero_vad = _SileroVadHelper(Path(__file__).resolve().parent / "silero_vad.onnx")
         self._busy_question = threading.Event()
         self._last_mic_pkt: float = 0.0
@@ -530,7 +530,8 @@ class G1MediaBridge:
             return
 
         pending = b""
-        pre: deque[bytes] = deque(maxlen=12)
+        # 30 frames * 20ms = 600ms pre-roll preserves soft initial consonants ("小宇...") even at 2-3m
+        pre: deque[bytes] = deque(maxlen=30)
         utterance = []
         voice_frames = 0
         quiet_frames = 0
@@ -568,22 +569,22 @@ class G1MediaBridge:
                         voice_frames = quiet_frames = onset = 0
                         continue
 
-                    voiced = rms > max(self._mic_min_onset_rms, min(noise * 3.0, 1400.0))
+                    voiced = rms > max(self._mic_min_onset_rms, min(noise * 2.6, 1100.0))
                     if not voiced and not utterance:
                         noise = noise * 0.98 + rms * 0.02
                     if not utterance:
                         pre.append(frame)
                         onset = onset + 1 if voiced else 0
-                        if onset >= 4:
+                        if onset >= 3:
                             utterance = list(pre)
-                            voice_frames = 4
+                            voice_frames = 3
                         continue
 
                     utterance.append(frame)
                     voice_frames += int(voiced)
                     quiet_frames = 0 if voiced else quiet_frames + 1
-                    if quiet_frames >= 25 or len(utterance) >= 750:
-                        if voice_frames >= 14:
+                    if quiet_frames >= 28 or len(utterance) >= 750:
+                        if voice_frames >= 12:
                             pcm_copy = b"".join(utterance)
                             avg_rms = audioop.rms(pcm_copy, 2)
                             peak_sample = audioop.max(pcm_copy, 2)

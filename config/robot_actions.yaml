@@ -4,10 +4,10 @@
 
 default_emoji_priority: 80
 
+# Strictly stable standing gestures only (id=33 right_hand_on_heart shifts torso CG and can trigger balance step-back)
 speaking_accompaniment:
   - present_right_open
   - right_hand_up
-  - right_hand_on_heart
 
 gesture_fallback_areas:
   1: [1]

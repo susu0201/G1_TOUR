@@ -772,7 +772,28 @@ async def _stream_brain_interact_ndjson(
         tts_task = asyncio.create_task(_tts_worker(tts_gen_id, sentence_q)) if enable_tts else None
         try:
             _attach_working_history(req)
-            if enable_agent_loop and str(req.query_text or "").strip():
+            # Always check deterministic fast-path first (even when web UI sends enable_agent_loop=True)
+            # so unambiguous short commands ("带我去看看机械狗", "前进一米", "转90度", "握个手", "停下")
+            # execute in <1ms with guaranteed tool_calls instead of wandering inside the ReAct agent.
+            from .adapters.fast_path import try_fast_path_control
+
+            _fp_hit = try_fast_path_control(req, scene_graph=getattr(getattr(manager, "rag_engine", None), "scene_graph", None))
+            if _fp_hit is not None:
+                fp_calls, fp_reply = _fp_hit
+                agent_working_memory.record_turn(req.session_id, "user", req.query_text)
+                if fp_reply:
+                    await _on_delta(fp_reply)
+                    agent_working_memory.record_turn(req.session_id, "assistant", fp_reply)
+                resp = BrainResponse(
+                    reply_text=fp_reply,
+                    tool_calls=fp_calls,
+                    backend_name=manager.active_backend,
+                    grounded=True,
+                    confidence=1.0,
+                    latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    metadata={"fast_path": True},
+                )
+            elif enable_agent_loop and str(req.query_text or "").strip():
                 async def _on_agent_ev(ev: Dict[str, Any]) -> None:
                     await out_q.put(ev)
 

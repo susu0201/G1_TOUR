@@ -82,6 +82,12 @@ def _normalize_asr_domain_text(text: str) -> str:
         lambda m: "".join(_SPOKEN_DIGIT_MAP.get(ch, ch) for ch in m.group(1)),
         out,
     )
+    # Fix recurring leading-syllable homophones of G1 wake word "小宇"
+    out = re.sub(
+        r"^(?:(?:你好|嗨|嘿|哈喽)[，,\s]*)?(?:小雨|晓宇|小语|小玉|小羽|小禹|脚与|校与|小你)(?=[，,。\s]*(?:带|去|向|往|前|后|左|右|转|走|握|比|跳|挥|介|讲|停|看|你|帮|来|给|请|打|站|回|开|关|$))",
+        "小宇",
+        out,
+    )
     for wrong, right in (
         ("你好零七六", "你好灵犀"),
         ("你好076", "你好灵犀"),
@@ -111,6 +117,12 @@ def _normalize_asr_domain_text(text: str) -> str:
         ("待机为", "待机位"),
         ("待机未", "待机位"),
         ("银宾位", "迎宾位"),
+        ("后退一里", "后退一米"),
+        ("前进一里", "前进一米"),
+        ("向前走一里", "向前走一米"),
+        ("往前走一里", "往前走一米"),
+        ("后会应你", "后退一米"),
+        ("后会一米", "后退一米"),
     ):
         if wrong in out:
             out = out.replace(wrong, right)
@@ -209,9 +221,9 @@ def preprocess_asr_audio(
             stats["out_rms_dbfs"] = stats["orig_rms_dbfs"]
             stats["passthrough"] = True
             return audio_bytes, stats
-        # Ultra-quiet LocalVQE speech (< -44 dBFS): remove DC & gently lift without HPF/edge trimming
+        # Far-field / quiet speech (< quiet_agc_threshold_dbfs): remove DC & gently lift to Paraformer sweet spot
         x = (samples - float(np.mean(samples))).astype(np.float32)
-        target_rms_dbfs = min(float(target_rms_dbfs), -25.0)
+        target_rms_dbfs = min(float(target_rms_dbfs), -19.0)
         max_gain_db = min(float(max_gain_db), 18.0)
         skip_trim = True
 
@@ -783,6 +795,7 @@ class SpeechRuntime:
             audio_bytes,
             suffix=suffix,
             passthrough_if_speech=(self.asr_engine == "paraformer"),
+            quiet_agc_threshold_dbfs=-24.0 if self.asr_engine == "paraformer" else -44.0,
             min_rms=min_rms,
         )
         if prep_stats.get("is_silence"):

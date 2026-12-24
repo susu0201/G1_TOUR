@@ -143,7 +143,12 @@ devices:
       yaw: -2.771
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 远程驾驶小车
+    - 驾驶小车
+    - 无人小车
+    - 小车
+    - 5G小车
     gesture_cue: present_right_open
     expression_cue: smile_welcome
     offline_audio_id: offline_poi_1801_mxoqyeij
@@ -169,7 +174,13 @@ devices:
       yaw: 2.952
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 机器狗
+    - 机械狗
+    - 四足机器狗
+    - 四足机械狗
+    - 巡检狗
+    - 四足狗
     gesture_cue: present_right_open
     expression_cue: smile_welcome
     offline_audio_id: offline_poi_1801_mxoqz7n3
@@ -195,7 +206,12 @@ devices:
       yaw: 0.671
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 人形机器人
+    - 宇树机器人
+    - 宇树G1
+    - 机器人
+    - G1机器人
     gesture_cue: present_right_open
     expression_cue: smile_welcome
     offline_audio_id: offline_poi_1801_mxpxnph9
@@ -221,7 +237,10 @@ devices:
       yaw: -2.256
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 机器臂
+    - 机械手臂
+    - 手臂
     gesture_cue: present_right_open
     expression_cue: smile_welcome
     offline_audio_id: offline_poi_1801_mxpxvwjg
@@ -247,7 +266,10 @@ devices:
       yaw: 0.197
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 无人机体验
+    - 无人机设备
+    - 无人机
     gesture_cue: present_right_open
     expression_cue: warm_smile
     offline_audio_id: offline_poi_1814_mxqyciit
@@ -273,7 +295,10 @@ devices:
       yaw: 0.172
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 4D高斯体验
+    - 文旅沉浸式体验
+    - 沉浸式体验设备
     gesture_cue: present_right_open
     expression_cue: warm_smile
     offline_audio_id: offline_poi_1814_mxqyepeh
@@ -299,7 +324,9 @@ devices:
       yaw: -1.26
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 4D高斯拍摄
+    - 4D高斯
     gesture_cue: present_right_open
     expression_cue: warm_smile
     offline_audio_id: offline_poi_1814_mxqyffb8
@@ -325,7 +352,9 @@ devices:
       yaw: -1.989
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 无人机场地
+    - 飞行场地
     gesture_cue: present_right_open
     expression_cue: warm_smile
     offline_audio_id: offline_poi_1814_mxqygcck
@@ -351,7 +380,10 @@ devices:
       yaw: -2.59
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 3D高斯建模
+    - 3D高斯拍摄
+    - 3D高斯
     gesture_cue: present_right_open
     expression_cue: warm_smile
     offline_audio_id: offline_poi_1814_mxqyhdf0
@@ -377,7 +409,10 @@ devices:
       yaw: 1.691
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 灵巧手
+    - 机械手
+    - 触觉手
     visual_desc: ''
     reference_images: []
     gesture_cue: present_right_open
@@ -405,7 +440,9 @@ devices:
       yaw: -1.288
     standoff_distance_m: 1.1
     movable: false
-    aliases: []
+    aliases:
+    - 开放会议室
+    - 会议区
     visual_desc: ''
     reference_images: []
     gesture_cue: present_right_open
@@ -414,36 +451,5 @@ devices:
     script_ids: {}
     visual_align:
       enabled: false
-routes:
-  route_1797478264807:
-  - '1801'
-  - '1814'
-  - meet
-custom_routes:
-- route_id: route_1797478264807
-  name: 18ftest
-  description: ''
-  room_ids:
-  - '1801'
-  - '1814'
-  - meet
-  stops:
-  - room_id: '1801'
-    poi_ids:
-    - poi_1801_mxoqyeij
-    - poi_1801_mxoqz7n3
-    - poi_1801_mxpxvwjg
-    - poi_1801_mxpxnph9
-    include_room_intro: true
-  - room_id: '1814'
-    poi_ids:
-    - poi_1814_mxqyffb8
-    - poi_1814_mxqyhdf0
-    - poi_1814_mxqyepeh
-    - poi_1814_mxqyciit
-    include_room_intro: true
-  - room_id: meet
-    poi_ids:
-    - poi_meet_mxr5r1ta
-    include_room_intro: false
-  return_to_standby: true
+routes: {}
+custom_routes: []

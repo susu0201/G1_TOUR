@@ -237,9 +237,19 @@ class G1TourBridgeNode(Node):
         self._tour_gen: int = 0
         self._suppress_next_explain: bool = False
         self._welcome_on_arrival: bool = False
+        self._explain_on_arrival: Optional[Dict[str, str]] = None
         self._seq_gen: int = 0
         self._nav_done_event = threading.Event()
         self._nav_last_status: int = 0
+
+        # Curated speaking accompaniment gesture scheduler (strictly balance-safe gestures only)
+        self._speaking_gesture_pool: List[str] = self._load_speaking_gesture_pool()
+        self._speaking_gesture_idx: int = 0
+        self._speech_gesture_active: bool = False
+        self._speech_last_chunk_mono: float = 0.0
+        self._speech_gesture_last_mono: float = 0.0
+        self._micro_motion_active: bool = False
+        self._micro_motion_gen: int = 0
 
         # Media (PC2 speaker/mic) & gesture state
         self._speaking: bool = False
@@ -283,6 +293,7 @@ class G1TourBridgeNode(Node):
         self.create_timer(0.20, self._tick_status_5hz, callback_group=self._cb_group)
         self.create_timer(0.10, self._tick_telemetry_and_safety_10hz, callback_group=self._cb_group)
         self.create_timer(0.05, self._tick_teleop_20hz, callback_group=self._cb_group)
+        self.create_timer(0.50, self._tick_speaking_gestures_2hz, callback_group=self._cb_group)
         self.create_timer(1.00, self._tick_nav2_health_1hz, callback_group=self._cb_group)
 
         self._tts_worker = threading.Thread(target=self._tts_dispatch_loop, daemon=True)
@@ -372,6 +383,50 @@ class G1TourBridgeNode(Node):
         except Exception:
             pass
 
+    def _load_speaking_gesture_pool(self) -> List[str]:
+        """Load curated balance-safe speaking gestures from robot_actions.yaml (excludes torso-leaning id=33)."""
+        default_pool = ["present_right_open", "right_hand_up"]
+        allowed = {"present_right_open", "right_hand_up"}
+        cfg_path = self.repo_root / "config" / "robot_actions.yaml"
+        if cfg_path.is_file():
+            try:
+                data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+                raw = data.get("speaking_accompaniment") or []
+                clean = [str(g).strip() for g in raw if str(g).strip() in allowed]
+                if clean:
+                    return clean
+            except Exception:
+                pass
+        return default_pool
+
+    def _next_speaking_gesture_locked(self) -> str:
+        pool = self._speaking_gesture_pool or ["present_right_open"]
+        g = pool[self._speaking_gesture_idx % len(pool)]
+        self._speaking_gesture_idx = (self._speaking_gesture_idx + 1) % len(pool)
+        return g
+
+    def _tick_speaking_gestures_2hz(self) -> None:
+        """Cadence balance-safe gestures during continuous speech with generous spacing to avoid 7401 collisions."""
+        now = time.monotonic()
+        next_g: Optional[str] = None
+        do_release = False
+        with self._lock:
+            if not self._speech_gesture_active:
+                return
+            still_speaking = self._speaking or ((now - self._speech_last_chunk_mono) <= 2.2)
+            can_g = self._enable_gestures and self._auto_speaking_gestures and not self._nav_active and not self._micro_motion_active and not self._estop
+            if not can_g or not still_speaking:
+                self._speech_gesture_active = False
+                if self._enable_gestures and not self._estop and not self._nav_active:
+                    do_release = True
+            elif (now - self._speech_gesture_last_mono) >= 8.5:
+                next_g = self._next_speaking_gesture_locked()
+                self._speech_gesture_last_mono = now
+        if do_release:
+            self._dispatch_gesture("release_arm", auto_release_s=0.0)
+        elif next_g is not None:
+            self._dispatch_gesture(next_g, auto_release_s=0.0)
+
     def _on_tts_audio_b64(self, msg: String) -> None:
         try:
             data = json.loads(str(msg.data or "{}"))
@@ -380,13 +435,23 @@ class G1TourBridgeNode(Node):
             wav_b64 = str(data.get("wav_b64") or "")
             if not wav_b64:
                 return
+            now = time.monotonic()
+            first_gesture: Optional[str] = None
             with self._lock:
                 if self._muted:
                     return
-                auto_g = self._enable_gestures and not self._nav_active and not self._estop
-            if auto_g and not bool(data.get("suppress_gesture", False)) and int(data.get("chunk_index", 0)) == 0:
-                if (time.monotonic() - self._last_gesture_mono) >= 6.0:
-                    self._dispatch_gesture("present")
+                auto_g = self._enable_gestures and self._auto_speaking_gestures and not self._nav_active and not self._estop
+                suppress_g = bool(data.get("suppress_gesture", False))
+                chunk_idx = int(data.get("chunk_index", 0))
+                if auto_g and not suppress_g:
+                    self._speech_last_chunk_mono = now
+                    if chunk_idx == 0 or not self._speech_gesture_active:
+                        self._speech_gesture_active = True
+                        if (now - self._last_gesture_mono) >= 3.0:
+                            first_gesture = self._next_speaking_gesture_locked()
+                            self._speech_gesture_last_mono = now
+            if first_gesture is not None:
+                self._dispatch_gesture(first_gesture, auto_release_s=0.0)
             if self._tts_q.full():
                 try:
                     self._tts_q.get_nowait()
@@ -699,13 +764,20 @@ class G1TourBridgeNode(Node):
 
                 ok_nav = False
                 if name == "turn_body":
-                    deg = max(-180.0, min(180.0, float(args.get("angle_deg", 0.0))))
-                    tyaw = math.atan2(math.sin(cyaw + math.radians(deg)), math.cos(cyaw + math.radians(deg)))
-                    ok_nav, _ = self._send_single_nav2_goal(cx, cy, tyaw, f"序列#{idx + 1} 转向({deg:+.0f}°)")
+                    deg = max(-360.0, min(360.0, float(args.get("angle_deg", 0.0))))
+                    ok_nav = self._run_closed_loop_turn_sync(deg, seq_gen=seq_gen)
+                    if not ok_nav:
+                        return
+                    continue
                 elif name == "move_relative":
                     lim = 3.0 if self._unbounded_motion else 2.0
                     dx = max(-lim, min(lim, float(args.get("dx_m", 0.0))))
                     dy = max(-1.0, min(1.0, float(args.get("dy_m", 0.0))))
+                    if abs(dy) < 0.05 and abs(dx) <= 2.0:
+                        ok_nav = self._run_closed_loop_move_sync(dx, seq_gen=seq_gen)
+                        if not ok_nav:
+                            return
+                        continue
                     gx = cx + dx * math.cos(cyaw) - dy * math.sin(cyaw)
                     gy = cy + dx * math.sin(cyaw) + dy * math.cos(cyaw)
                     ok_nav, _ = self._send_single_nav2_goal(gx, gy, cyaw, f"序列#{idx + 1} 移动({dx:+.2f}m,{dy:+.2f}m)")
@@ -836,6 +908,137 @@ class G1TourBridgeNode(Node):
             return None
         return None
 
+    # -------------------- Direct Closed-Loop Micro-Motion (Accurate Turn & Short Move) --------------------
+
+    def _run_closed_loop_turn_sync(self, angle_deg: float, *, micro_gen: Optional[int] = None, seq_gen: Optional[int] = None) -> bool:
+        """Execute accurate in-place rotation (-360..+360 deg) closed-loop on AS2 yaw (+/-4 deg)."""
+        target_rad = math.radians(float(angle_deg))
+        if abs(target_rad) < 0.05:
+            return True
+        with self._lock:
+            if self._estop or not self._enable_locomotion or not self._is_localization_valid_locked(time.monotonic()):
+                return False
+            self._micro_motion_active = True
+            self._state = "NAVIGATING"
+            self._detail_message = f"正在精确原地转向 ({angle_deg:+.0f}°)"
+            prev_yaw = float(self._pose["yaw"])
+        turned = 0.0
+        timeout_s = max(6.0, abs(target_rad) / 0.22 + 5.0)
+        t0 = time.monotonic()
+        ok = False
+        try:
+            while (time.monotonic() - t0) < timeout_s and not self._stop_threads.is_set():
+                with self._lock:
+                    if self._estop or not self._enable_locomotion:
+                        break
+                    if micro_gen is not None and self._micro_motion_gen != micro_gen:
+                        break
+                    if seq_gen is not None and self._seq_gen != seq_gen:
+                        break
+                    if bool(self._bridge_status.get("rc_override", False)):
+                        break
+                    if not self._is_localization_valid_locked(time.monotonic()):
+                        break
+                    cur_yaw = float(self._pose["yaw"])
+                dyaw = math.remainder(cur_yaw - prev_yaw, math.tau)
+                prev_yaw = cur_yaw
+                turned += dyaw
+                rem = target_rad - turned
+                if abs(rem) <= 0.07:  # ~4 deg accuracy
+                    ok = True
+                    break
+                # Proportional speed with biped deadband floor (0.22..0.44 rad/s)
+                wz = max(-0.44, min(0.44, 1.35 * rem))
+                if abs(wz) < 0.22:
+                    wz = math.copysign(0.22, rem)
+                tw = Twist()
+                tw.angular.z = float(wz)
+                self._cmd_vel_pub.publish(tw)
+                time.sleep(0.05)
+        finally:
+            self._publish_zero_vel()
+            with self._lock:
+                self._micro_motion_active = False
+                if not self._nav_active and not self._estop and self._state == "NAVIGATING":
+                    self._state = "IDLE"
+                    self._detail_message = (
+                        f"已完成转向 ({math.degrees(turned):+.0f}°/{angle_deg:+.0f}°)"
+                        if ok
+                        else f"转向提前结束 ({math.degrees(turned):+.0f}°/{angle_deg:+.0f}°)"
+                    )
+        return ok
+
+    def _run_closed_loop_move_sync(self, dx_m: float, *, micro_gen: Optional[int] = None, seq_gen: Optional[int] = None) -> bool:
+        """Execute accurate straight forward/backward motion closed-loop on AS2 pose (+/-5 cm) with heading lock."""
+        if abs(dx_m) < 0.04:
+            return True
+        with self._lock:
+            if self._estop or not self._enable_locomotion or not self._is_localization_valid_locked(time.monotonic()):
+                return False
+            self._micro_motion_active = True
+            self._state = "NAVIGATING"
+            self._detail_message = f"正在精确{'前进' if dx_m >= 0 else '后退'} ({abs(dx_m):.2f}m)"
+            x0, y0, yaw0 = float(self._pose["x"]), float(self._pose["y"]), float(self._pose["yaw"])
+        c0, s0 = math.cos(yaw0), math.sin(yaw0)
+        timeout_s = max(6.0, abs(dx_m) / 0.14 + 6.0)
+        t0 = time.monotonic()
+        ok = False
+        blocked_reason = ""
+        obs_streak = 0
+        prog = 0.0
+        try:
+            while (time.monotonic() - t0) < timeout_s and not self._stop_threads.is_set():
+                with self._lock:
+                    if self._estop or not self._enable_locomotion:
+                        break
+                    if micro_gen is not None and self._micro_motion_gen != micro_gen:
+                        break
+                    if seq_gen is not None and self._seq_gen != seq_gen:
+                        break
+                    if bool(self._bridge_status.get("rc_override", False)):
+                        break
+                    if not self._is_localization_valid_locked(time.monotonic()):
+                        break
+                    cx, cy, cyaw = float(self._pose["x"]), float(self._pose["y"]), float(self._pose["yaw"])
+                    front_m = self._bridge_status.get("front_obstacle_m")
+                if dx_m > 0.0 and front_m is not None and float(front_m) < 0.48:
+                    obs_streak += 1
+                    if obs_streak >= 3:
+                        blocked_reason = f"前方 {float(front_m):.2f}m 处有障碍，已安全停步"
+                        break
+                else:
+                    obs_streak = 0
+                prog = (cx - x0) * c0 + (cy - y0) * s0
+                rem = dx_m - prog
+                if abs(rem) <= 0.05 or (dx_m > 0 and rem <= 0.05) or (dx_m < 0 and rem >= -0.05):
+                    ok = True
+                    break
+                if rem > 0:
+                    vx = max(0.15, min(0.28, 0.85 * rem))
+                else:
+                    vx = min(-0.12, max(-0.14, 0.85 * rem))
+                # Active heading hold prevents walking drift
+                yaw_err = math.remainder(yaw0 - cyaw, math.tau)
+                wz = max(-0.25, min(0.25, 0.95 * yaw_err)) if abs(yaw_err) > 0.04 else 0.0
+                tw = Twist()
+                tw.linear.x = float(vx)
+                tw.angular.z = float(wz)
+                self._cmd_vel_pub.publish(tw)
+                time.sleep(0.05)
+        finally:
+            self._publish_zero_vel()
+            with self._lock:
+                self._micro_motion_active = False
+                if not self._nav_active and not self._estop and self._state == "NAVIGATING":
+                    self._state = "IDLE"
+                    if blocked_reason:
+                        self._detail_message = blocked_reason
+                    elif ok:
+                        self._detail_message = f"已完成移动 ({prog:+.2f}m / 目标 {dx_m:+.2f}m)"
+                    else:
+                        self._detail_message = f"移动提前结束 ({prog:+.2f}m / 目标 {dx_m:+.2f}m)"
+        return ok
+
     # -------------------- Nav2 Action Dispatch --------------------
 
     def _publish_zero_vel(self) -> None:
@@ -846,12 +1049,15 @@ class G1TourBridgeNode(Node):
             gh = self._active_goal_handle
             self._active_goal_handle = None
             self._nav_active = False
+            self._micro_motion_active = False
+            self._micro_motion_gen += 1
             self._wp_stop_flag = True
             self._tour_active = False
             self._tour_paused = False
             self._tour_gen += 1
             self._seq_gen += 1
             self._welcome_on_arrival = False
+            self._explain_on_arrival = None
             self._nav_last_status = 5
             self._nav_done_event.set()
             self._waypoints.clear()
@@ -869,7 +1075,13 @@ class G1TourBridgeNode(Node):
 
     def _send_single_nav2_goal(self, x: float, y: float, yaw: float, label: str = "") -> Tuple[bool, str]:
         with self._lock:
+            estop = self._estop
+            loco_ok = self._enable_locomotion
             loc_ok = self._is_localization_valid_locked(time.monotonic())
+        if estop:
+            return False, "急停激活中，禁止下发导航目标，请先解除急停"
+        if not loco_ok:
+            return False, "底盘运动已锁定，请先在控制台解锁底盘后再出发"
         if not loc_ok:
             return False, "定位未就绪或正在重定位，请等待定位收敛变绿后再出发"
         if not self._nav_client.wait_for_server(timeout_sec=1.5):
@@ -941,6 +1153,7 @@ class G1TourBridgeNode(Node):
         next_wp: Optional[Dict[str, Any]] = None
         narrate_stop: Optional[Tuple[Dict[str, Any], int]] = None
         welcome_gen: Optional[int] = None
+        explain_poi: Optional[Tuple[Dict[str, str], int, str]] = None
         with self._lock:
             self._active_goal_handle = None
             self._nav_last_status = status
@@ -949,9 +1162,16 @@ class G1TourBridgeNode(Node):
                 self._distance_remaining_m = 0.0
                 if self._welcome_on_arrival:
                     self._welcome_on_arrival = False
+                    self._explain_on_arrival = None
                     self._nav_active = False
                     self._target_pose = None
                     welcome_gen = self._seq_gen
+                elif self._explain_on_arrival is not None:
+                    ep = dict(self._explain_on_arrival)
+                    self._explain_on_arrival = None
+                    self._nav_active = False
+                    self._target_pose = None
+                    explain_poi = (ep, self._seq_gen, self._audience_level)
                 elif self._tour_active and not self._wp_stop_flag and self._wp_index < len(self._waypoints):
                     cur_stop = dict(self._waypoints[self._wp_index])
                     self._nav_active = False
@@ -970,6 +1190,7 @@ class G1TourBridgeNode(Node):
                 self._nav_active = False
                 self._tour_active = False
                 self._welcome_on_arrival = False
+                self._explain_on_arrival = None
                 if not self._estop:
                     self._state = "IDLE"
                 self._waypoints.clear()
@@ -981,6 +1202,13 @@ class G1TourBridgeNode(Node):
             threading.Thread(
                 target=self._run_welcome_greeting,
                 args=(welcome_gen,),
+                daemon=True,
+            ).start()
+        elif explain_poi is not None:
+            ep, sgen, lvl = explain_poi
+            threading.Thread(
+                target=self._run_single_explain,
+                args=(ep["poi_id"], ep["label"], ep["room_id"], lvl, sgen),
                 daemon=True,
             ).start()
         elif narrate_stop is not None:
@@ -1106,6 +1334,7 @@ class G1TourBridgeNode(Node):
                     break
             with self._lock:
                 self._speaking = False
+                self._speech_gesture_active = False
             if self.mode == "live":
                 threading.Thread(target=_http_json, args=(f"{self.pc2_media_url}/stop", {}, 1.5), daemon=True).start()
             msg = "已停止播报"
@@ -1192,12 +1421,21 @@ class G1TourBridgeNode(Node):
             if target is None:
                 ok, msg, reason = False, f"未找到房间/点位坐标 ({room_id}/{poi_id})", "poi_not_found"
             else:
+                eff_room = room_id or str(target.get("room_id") or "1801")
                 with self._lock:
                     self._seq_gen += 1
                     self._welcome_on_arrival = False
-                    self._target_room_id = room_id or str(target.get("room_id") or "1801")
+                    self._explain_on_arrival = (
+                        {"poi_id": poi_id, "label": str(target["label"]), "room_id": eff_room}
+                        if (cmd != "return_standby" and bool(poi_id))
+                        else None
+                    )
+                    self._target_room_id = eff_room
                     self._current_poi_id = poi_id
                 ok, msg = self._send_single_nav2_goal(target["x"], target["y"], target["yaw"], target["label"])
+                if not ok:
+                    with self._lock:
+                        self._explain_on_arrival = None
         elif cmd == "start_welcome":
             target = self._lookup_room_or_poi_pose("welcome_point", "") or self._lookup_room_or_poi_pose("standby_point", "")
             with self._lock:
@@ -1256,31 +1494,68 @@ class G1TourBridgeNode(Node):
         elif cmd == "move_relative":
             try:
                 p = json.loads(poi_id or "{}")
-                dx = max(-2.0, min(2.0, float(p.get("dx_m", 0.0))))
+                lim = 3.0 if self._unbounded_motion else 2.0
+                dx = max(-lim, min(lim, float(p.get("dx_m", 0.0))))
                 dy = max(-1.0, min(1.0, float(p.get("dy_m", 0.0))))
                 with self._lock:
-                    cx, cy, cyaw = self._pose["x"], self._pose["y"], self._pose["yaw"]
-                    self._waypoints.clear()
-                    self._wp_stop_flag = True
-                gx = cx + dx * math.cos(cyaw) - dy * math.sin(cyaw)
-                gy = cy + dx * math.sin(cyaw) + dy * math.cos(cyaw)
-                ok, msg = self._send_single_nav2_goal(gx, gy, cyaw, f"相对移动({dx:+.2f}m,{dy:+.2f}m)")
-                if not ok:
-                    reason = "nav2_unavailable"
+                    if self._estop:
+                        ok, msg, reason = False, "急停激活中，禁止移动", "estop_active"
+                    elif not self._enable_locomotion:
+                        ok, msg, reason = False, "底盘运动已锁定，请先解锁底盘", "locomotion_locked"
+                    elif not self._is_localization_valid_locked(time.monotonic()):
+                        ok, msg, reason = False, "定位未就绪，请等待定位收敛变绿", "unlocalized"
+                    else:
+                        cx, cy, cyaw = self._pose["x"], self._pose["y"], self._pose["yaw"]
+                        self._waypoints.clear()
+                        self._wp_stop_flag = True
+                        self._explain_on_arrival = None
+                        self._welcome_on_arrival = False
+                        self._micro_motion_gen += 1
+                        mgen = self._micro_motion_gen
+                if ok:
+                    if abs(dy) < 0.05 and abs(dx) <= 2.0:
+                        self._cancel_active_nav("micro_move")
+                        with self._lock:
+                            self._micro_motion_gen += 1
+                            mgen = self._micro_motion_gen
+                        threading.Thread(
+                            target=self._run_closed_loop_move_sync,
+                            args=(dx,),
+                            kwargs={"micro_gen": mgen},
+                            daemon=True,
+                        ).start()
+                        msg = f"已启动精确闭环移动 ({dx:+.2f}m)"
+                    else:
+                        gx = cx + dx * math.cos(cyaw) - dy * math.sin(cyaw)
+                        gy = cy + dx * math.sin(cyaw) + dy * math.cos(cyaw)
+                        ok, msg = self._send_single_nav2_goal(gx, gy, cyaw, f"相对移动({dx:+.2f}m,{dy:+.2f}m)")
+                        if not ok:
+                            reason = "nav2_unavailable"
             except Exception as exc:
                 ok, msg, reason = False, f"无效 move_relative 参数: {exc}", "invalid_args"
         elif cmd == "turn_body":
             try:
                 p = json.loads(poi_id or "{}")
-                deg = max(-180.0, min(180.0, float(p.get("angle_deg", 0.0))))
+                deg = max(-360.0, min(360.0, float(p.get("angle_deg", 0.0))))
                 with self._lock:
-                    cx, cy, cyaw = self._pose["x"], self._pose["y"], self._pose["yaw"]
-                    self._waypoints.clear()
-                    self._wp_stop_flag = True
-                tyaw = math.atan2(math.sin(cyaw + math.radians(deg)), math.cos(cyaw + math.radians(deg)))
-                ok, msg = self._send_single_nav2_goal(cx, cy, tyaw, f"原地转向({deg:+.0f}°)")
-                if not ok:
-                    reason = "nav2_unavailable"
+                    if self._estop:
+                        ok, msg, reason = False, "急停激活中，禁止转向", "estop_active"
+                    elif not self._enable_locomotion:
+                        ok, msg, reason = False, "底盘运动已锁定，请先解锁底盘", "locomotion_locked"
+                    elif not self._is_localization_valid_locked(time.monotonic()):
+                        ok, msg, reason = False, "定位未就绪，请等待定位收敛变绿", "unlocalized"
+                if ok:
+                    self._cancel_active_nav("micro_turn")
+                    with self._lock:
+                        self._micro_motion_gen += 1
+                        mgen = self._micro_motion_gen
+                    threading.Thread(
+                        target=self._run_closed_loop_turn_sync,
+                        args=(deg,),
+                        kwargs={"micro_gen": mgen},
+                        daemon=True,
+                    ).start()
+                    msg = f"已启动精确闭环原地转向 ({deg:+.0f}°)"
             except Exception as exc:
                 ok, msg, reason = False, f"无效 turn_body 参数: {exc}", "invalid_args"
         elif cmd in ("start_tour", "next_stop", "next_poi"):
@@ -1492,7 +1767,7 @@ class G1TourBridgeNode(Node):
                 "estop": self._estop,
                 "estop_active": self._estop,
                 "teleop_active": self._teleop_twist is not None,
-                "motion_active": bool(self._nav_active or self._teleop_twist is not None),
+                "motion_active": bool(self._nav_active or self._micro_motion_active or self._teleop_twist is not None),
                 "motion_posture_ready": True,
                 "motion_block_reason": str(bs.get("reason") or ("locomotion_locked" if not self._enable_locomotion else "ok")),
                 "front_obstacle_m": bs.get("front_obstacle_m"),

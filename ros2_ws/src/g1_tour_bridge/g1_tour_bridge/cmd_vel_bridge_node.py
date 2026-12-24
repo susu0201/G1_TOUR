@@ -33,6 +33,8 @@ class G1CmdVelBridgeNode(Node):
         self.declare_parameter("min_vx", -0.12)
         self.declare_parameter("max_vy", 0.12)
         self.declare_parameter("max_wz", 0.50)
+        self.declare_parameter("linear_deadband_cut", 0.035)
+        self.declare_parameter("linear_deadband_lift", 0.12)
         self.declare_parameter("spin_deadband_lift", 0.16)
         self.declare_parameter("watchdog_timeout_s", 0.80)
         self.declare_parameter("hard_brake_enabled", True)
@@ -46,6 +48,8 @@ class G1CmdVelBridgeNode(Node):
         self.min_vx = float(self.get_parameter("min_vx").value)
         self.max_vy = float(self.get_parameter("max_vy").value)
         self.max_wz = float(self.get_parameter("max_wz").value)
+        self.linear_deadband_cut = float(self.get_parameter("linear_deadband_cut").value)
+        self.linear_deadband_lift = float(self.get_parameter("linear_deadband_lift").value)
         self.spin_deadband_lift = float(self.get_parameter("spin_deadband_lift").value)
         self.watchdog_timeout_s = float(self.get_parameter("watchdog_timeout_s").value)
         self.hard_brake_enabled = bool(self.get_parameter("hard_brake_enabled").value)
@@ -225,6 +229,13 @@ class G1CmdVelBridgeNode(Node):
         vx = max(self.min_vx, min(self.max_vx, vx))
         vy = max(-self.max_vy, min(self.max_vy, vy)) if self.max_vy > 0.0 else 0.0
         wz = max(-self.max_wz, min(self.max_wz, wz))
+
+        # Suppress tiny non-moving linear drift and lift valid slow commands above G1 biped gait deadband
+        if not self._teleop_active:
+            if abs(vx) < self.linear_deadband_cut:
+                vx = 0.0
+            elif 0.0 < abs(vx) < self.linear_deadband_lift:
+                vx = math.copysign(self.linear_deadband_lift, vx)
 
         # Lift tiny pure-spin commands above G1 biped angular stepping deadband
         if abs(vx) < 0.02 and abs(vy) < 0.02 and 0.04 < abs(wz) < self.spin_deadband_lift:

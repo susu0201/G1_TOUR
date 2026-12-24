@@ -116,6 +116,8 @@ case "${cmd}" in
               CONSOLE_BRIDGE_MODE='${bridge_mode}' \
               X2_NAV_BACKEND='nav2' \
               X2_WAKE_WORD='小宇' \
+              X2_WAKE_WORD_REQUIRED="${X2_WAKE_WORD_REQUIRED:-true}" \
+              X2_WAKE_WINDOW_S="${X2_WAKE_WINDOW_S:-0}" \
               X2_SPEAK_TEXT_REPLIES='1' \
               ROBOT_TYPE='g1' \
               ENABLE_LOCOMOTION=false \

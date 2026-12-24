@@ -357,7 +357,7 @@ def explicit_motion(query: str, unbounded: bool) -> Optional[List[Tuple[int, Too
             if match['turn']:
                 if unit not in ('度', '°') or value < 5:
                     return None
-                degrees = min(value, 360 if unbounded else 90)
+                degrees = min(value, 360)
                 call = ToolCall('turn_body', {'angle_deg': degrees if '左' in match['turn'] else -degrees})
             else:
                 if unit in ('度', '°'):

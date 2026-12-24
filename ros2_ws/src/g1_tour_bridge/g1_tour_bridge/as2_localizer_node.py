@@ -637,9 +637,9 @@ class G1As2LocalizerNode(Node):
                             self._pose_roll = broll
                             self._pose_pitch = bpitch
                             self._pose_yaw = byaw
-                            self._vx = vx_est
+                            self._vx = 0.45 * vx_est + 0.55 * self._vx
                             self._vy = 0.0
-                            self._wz = wz_est
+                            self._wz = 0.45 * wz_est + 0.55 * self._wz
                             self._relocalized = good
                             if good:
                                 self._last_tracker_mono = now_mono

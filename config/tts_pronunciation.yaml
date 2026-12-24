@@ -150,7 +150,7 @@ unit_suffixes:
   ℃: 摄氏度
   °: 度
 streaming:
-  first_clause_min_chars: 4
-  first_clause_comma_chars: 8
-  max_sentence_chars: 40
-  subsequent_min_chars: 6
+  first_clause_min_chars: 12
+  first_clause_comma_chars: 16
+  max_sentence_chars: 48
+  subsequent_min_chars: 14

@@ -106,7 +106,7 @@ case "${cmd}" in
               ASR_ENGINE=paraformer \
               PARAFORMER_MODEL_DIR='${ROOT}/models/paraformer_contextual' \
               PARAFORMER_ENABLE_FSMN_VAD=1 \
-              ASR_HOTWORDS='小宇 宇树 宇树G1 具身智能 空间智能 机械臂 机器狗 灵巧手 1801' \
+              ASR_HOTWORDS='小宇 宇树 宇树G1 具身智能 空间智能 机械臂 机器狗 机械狗 灵巧手 小车 1801 1814 前进 后退 向前 向后 左转 右转 转身 一米 两米 半米 握手 比心 挥手 停下' \
               PYTHONPATH='${ROOT}/services/brain_server' && \
        exec /opt/venvs/modular/bin/python -m uvicorn brain_server.speech_service:app --host 0.0.0.0 --port 8115 > '${LOG_DIR}/speech_service.log' 2>&1"
 

@@ -40,6 +40,10 @@ class VoiceSession:
         else:
             self._wake_word_required = bool(wake_word_required)
         self._lock = threading.Lock()
+        try:
+            self._wake_window_s = max(0.0, float(os.getenv('X2_WAKE_WINDOW_S', '30.0') or '30.0'))
+        except (TypeError, ValueError):
+            self._wake_window_s = 30.0
         self._remaining = 0.
         self._last = time.monotonic()
         self._speaking = False
@@ -93,9 +97,15 @@ class VoiceSession:
 
     def admit(self, transcript):
         text = transcript.strip(' ，,。！？!?、')
-        match = re.match(r'^(?:你好[，, ]*)?' + re.escape(self.wake) + r'[，,。！？!?、 ]*', text)
+        esc_wake = re.escape(self.wake)
+        match = re.match(r'^(?:(?:你好|嗨|嘿|哈喽)[，, ]*)?' + esc_wake + r'[，,。！？!?、 ]*', text)
         if match:
             text = text[match.end():]
+        else:
+            tail = re.search(r'[，,。！？!?、 ]*(?:吧|呀|啊)?' + esc_wake + r'$', text)
+            if tail:
+                match = tail
+                text = text[:tail.start()].strip(' ，,。！？!?、')
         with self._lock:
             self._tick()
             if re.search(r'^(?:请|快|马上|赶快)?(?:停(?:止|下|一停)?|别动|不要动|别走了|急停|取消导航|stop)', text, re.I):
@@ -104,7 +114,7 @@ class VoiceSession:
                 return 'stop', ''
             if not re.search(r'\w', text):
                 if match:
-                    self._remaining = 30.
+                    self._remaining = max(10.0, self._wake_window_s)
                     self._last_unwoken_text = ''
                     return 'wake', ''
                 return 'ignore', ''
@@ -119,6 +129,11 @@ class VoiceSession:
                 self._last_unwoken_text = text[:40]
                 self._last_unwoken_ts = time.monotonic()
                 return 'ignore', ''
-            self._remaining = 30.
+            if match:
+                self._remaining = self._wake_window_s
+            else:
+                # Never infinitely extend wake window on non-wake utterances; close after single follow-up if window==0
+                if self._wake_window_s <= 0.0:
+                    self._remaining = 0.
             self._last_unwoken_text = ''
             return 'query', text
