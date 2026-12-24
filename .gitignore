@@ -17,6 +17,7 @@ ros2_ws/log/
 data/models/
 models/
 *.gguf
+*.onnx
 .cache/
 
 # Generated knowledge base index & cached audio files
@@ -55,3 +56,4 @@ config/cloud_llm_local.yaml
 
 # Runtime 3D scene graph discovery cache
 config/scenes/*/scene_graph_3d.json
+config/scenes/*/scene_graph_3d_feats.npz
