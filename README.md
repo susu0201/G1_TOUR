@@ -1,79 +1,123 @@
-# agibot_x2_tour_guide
+# G1_TOUR · 宇树 G1 展厅自主导览机器人
 
-智元灵犀 X2 Ultra（AgiBot Lingxi X2 Ultra）展厅多模态自主导览与智能讲解系统。当前生产现场场景为 `floor_18f`（激活地图 `18F_edit`，房间 `1801` / `1814` / `wc` / `meet`，11 个已标定设备 POI）。
+基于 **Unitree G1 EDU** 人形机器人的 18F 展厅多模态自主导览与讲解系统：语音对话（唤醒词“小宇”）、自主导航到展品、到站自动讲解并配合手势，提供 Web / 手机控制台。
 
-## 真机日常使用
+本项目从同学的 AgiBot X2 导览项目（基线 `354f1fe`）移植而来，复用了大脑服务、Web 控制台、ROS 接口和 18F 知识库，并为 G1 重写了定位、导航、底盘 / 手势 / 音视频桥接与部署。
 
-**首次使用前**，需由维护人员完成机载 Nav2 依赖修复和新版部署。启动命令会使用机器人上已有的版本，底盘和手势保持锁定。
+> [!WARNING]
+> 项目仍在真机调试中，**还不是稳定版本**。`master` 为相对稳定的基线；最新调参（导航、语音、手势）在 `dev/*` 分支上。
 
-**启动**　机器人开机联网后，在 5090 工作站执行。
+---
 
-```bash
-cd /home/zzh/workspace/agibot_x2_tour_guide
-ENABLE_LOCOMOTION=false ENABLE_GESTURES=false ./scripts/x2.sh start
-```
-
-启动完成后打开 [导览控制台](http://192.168.1.105:8090)。
-
-**结束导览**　在同一目录执行。
-
-```bash
-./scripts/x2.sh stop-all
-```
-
-若机器人断网或远程停止失败，工作站仍会关闭本项目服务，机载导览可能继续运行。部分关闭和状态查询见[真机启停手册](docs/快速启动与手动验证手册.md)。
-
-## 1. 工作站与机载硬件基线
-
-| 节点 | 硬件 / 系统 | 网络与容器 |
-| :--- | :--- | :--- |
-| **算力工作站** | Ubuntu 24.04.5 LTS，Intel Core i7-14700KF，64 GB RAM（可见 ~62 GiB），**NVIDIA RTX 5090 D v2（24,455 MiB VRAM）**，Driver `580.196.07`，CUDA 12.8（`sm_120`） | 有线 `enp4s0` / `192.168.1.105/24`（可通过 `X2_WORKSTATION_IP` 覆盖）；运行本项目两个正式容器：`agibot_x2_tour_guide_humble` 与 `tour_guide_brain` |
-| **机载端 (X2 Ultra)** | NVIDIA Jetson Orin NX，Ubuntu 22.04.5 LTS，ROS 2 Humble（Fast DDS；未安装 CycloneDDS RMW），Nav2（MPPI + SmacPlanner2D），AimDK HAL，FAST-LIO2，RGB-D/E1R 安全制动 | 默认 `run@192.168.1.200`（支持 `ROBOT_IP` 覆盖） |
-
-> 严禁触碰无关项目或容器；本项目的 Docker 启停与测试脚本均限定在 `agibot_x2_tour_guide_humble` 与 `tour_guide_brain` 两个容器范围内。
-
-## 2. 正式容器与服务端口拓扑
-
-| 容器 / 位置 | 端口 | 服务与核心模型 |
-| :--- | ---: | :--- |
-| `agibot_x2_tour_guide_humble` (`agibot_x2_tour_guide:humble-dev`) | `8090` | **Web Gateway** (`web_console.server_gateway`，备用端口 `GATEWAY_PORT=8091`)：托管前端静态资源、本地离线精修与代理转发至机载 Console |
-| `agibot_x2_tour_guide_humble` | `8120` | **Vision Detector** (`vision_detector.py`)：`YOLOE-26s-seg` + `mobileclip2_b.ts` 文本编码（当前容器未安装 `open_clip`，图像裁切特征如实降级为 `hsv_descriptor`、`image_encoder_real=false`） |
-| `tour_guide_brain` (`agibot_x2_tour_guide:brain-gpu`) | `8100` | **Brain Server** (`brain_server.app`)：ReAct Agent (`max_steps=8`)、WorkingMemory、RAG、工具策略校验与追踪（`/v1/observability/traces`） |
-| `tour_guide_brain` | `8110` | **llama-server**（CUDA 12.8 `sm_120`）：`Ternary-Bonsai-2.5-27B-Q2_0.gguf` + `mmproj-Q8_0.gguf`（`-ngl 99 -fa on -c 8192 -np 1 --jinja`，默认 `nothink`） |
-| `tour_guide_brain` | `8115` | **Speech Service** (`speech_service.py`)：`SenseVoiceSmall` ASR + `CosyVoice2-0.5B` 流式 TTS（stdlib `wave` PCM16 WAV 编码，规避 torchcodec `BytesIO` 崩溃） |
-| X2 Orin NX | `8090` / `8095` | 机载 `web_console.flask_app`（`:8090`）与 `rgbd_locator`（`:8095`） |
-
-## 3. 核心能力与安全红线
-
-- **导览与交互**：多轮上下文 + RAG 讲解、有界 ReAct Agent（`L0_QA_ONLY` / `L1_VISUAL_APPROACH` / `L2_AUTONOMOUS_EXPLORE`）、`LocalVQE`（`/agent/process_audio_output`）+ `Silero VAD` + `SenseVoiceSmall` + `CosyVoice2-0.5B` 流式语音链路。
-- **感知与 3D 场景图**：以 `SceneGraph3DStore` 作为发现对象唯一权威持久化存储（通过 `SceneGraph3DFusion.ingest_observation` 融合，带删除墓碑、编码器/地图隔离与手动锁定），与人工确认的 `scene.yaml` 明确分离；三路相机按源独立加锁、绑定 `frame_id`/时间戳并在帧龄过期时清空旧检测框。
-- **导航与安全门控**：默认唯一导航主后端为 **Nav2**（`SmacPlanner2D` + `MPPI` → `velocity_smoother` `/cmd_vel` → `x2_nav2_cmd_vel_bridge` → AimDK HAL），禁止无提示静默回退；`nav2_cmd_vel_bridge` 已修复 `CameraInfo.k` NumPy 数组崩溃，并强化 E1R/RGB-D/MC 姿态/速度 watchdog 的失效闭锁语义。
-- **机载部署默认保护现场**：`scripts/deploy_to_x2.sh` 默认开启 `--preserve-poi`（保护 `scene.yaml`、`maps/`、`poi_photos` 与知识库），`scripts/x2.sh sync-scene` 默认拒绝覆盖本地现场配置。
-- **默认安全锁定**：真机与仿真启动均默认 `ENABLE_LOCOMOTION=false`、`ENABLE_GESTURES=false`；禁止通过自动化脚本或压测触发真实运动、手势或绕过 E-STOP / 防摔保护。
-- **第二轮安全加固**：已修复无效全零 RGB-D 深度放行、双传感器失效允许倒退、空 `{}` 安全消息续期、`SetMcInputSource` 空响应误判租约成功、Nav2 任务归属与任务级限速、删除墓碑防重载复活、PGM 加载导入错误与压测工具/空流统计（工作站侧已验证，尚未部署至 Orin）。
-- **现场数据保护**：`config/scenes/floor_18f/scene.yaml` 与 `config/scenes/floor_18f/maps/`（20 目录、103 文件）受严格保护，机载同步必须使用 `./scripts/deploy_to_x2.sh --preserve-poi`。
-
-## 4. 文档导航
-
-| 文档 | 说明 |
-| :--- | :--- |
-| [`README.md`](README.md) | 系统总览、新机基线、端口拓扑与常用入口 |
-| [`docs/快速启动与手动验证手册.md`](docs/快速启动与手动验证手册.md) | 真机启动、打开控制台、结束导览与按需关闭 |
-| [`docs/系统架构与接口说明.md`](docs/系统架构与接口说明.md) | 真实网关/Console 拓扑、DDS/HTTP 通信、VQE/ASR、Brain/Agent API、Nav2 速度链与 3D 场景图 |
-| [`docs/具身Agent能力与使用说明书.md`](docs/具身Agent能力与使用说明书.md) | 模型配置、L0–L2 权限矩阵、工具约束、导航/语音边界、云端/离线降级与已知限制 |
-| [`docs/人形机器人建图漂移排查与G1复用指南.md`](docs/人形机器人建图漂移排查与G1复用指南.md) | 历史 bag 结论适用范围、`prior_reloc` 优化与工作站离线 profiling、G1 复用边界 |
-| [`docs/新机迁移修复与架构重构验收报告.md`](docs/新机迁移修复与架构重构验收报告.md) | RTX 5090 D v2 迁移修复对照表、文件清单、测试/压测数据、现场哈希与待授权事项 |
-
-## 5. 目录结构
+## 1. 系统架构：5090 + PC2 分工
 
 ```text
-agibot_x2_tour_guide/
-├── config/                    # brain_backends.yaml, cyclonedds_lan.xml, object_lexicon.json, robot_actions.yaml, scenes/
-├── data/                      # knowledge_base/, benchmark/ (含 ab_eval_suite.json), audio_cache/
-├── docker/                    # Dockerfile.ros, Dockerfile.brain.gpu
-├── docs/                      # 5 份核心文档 + 新机迁移修复与架构重构验收报告.md
-├── ros2_ws/src/               # agibot_x2_interfaces, agibot_x2_hal, tour_guide_fsm, tour_guide_bringup, fast_lio
-├── scripts/                   # x2.sh, serve_web_gateway.sh, test_all.sh, start_mvp_stack.sh, benchmark_stack.py, eval_models_ab.py
-├── services/                  # observability.py, brain_server/, web_console/, robot_mcp/, scene_graph_3d/
-└── tests/                     # 回归与安全测试集（fixtures/ 隔离现场配置）
+┌──────────── 5090 工作站 (192.168.1.107) ─────────────┐        ┌──────── G1 机载 PC2 (192.168.1.50) ────────┐
+│ g1_tour_guide_humble  (ROS 2 Humble)                 │        │ g1_pc2_vel_bridge   (C++, Unitree SDK2)     │
+│   AS2 定位 → Nav2 规划/避障 → cmd_vel_bridge  ───────┼─UDP────┼→ :19520  行走 / 手势 / 遥控优先 / 安全刹停  │
+│   tour_bridge 导览状态机 · Web 控制台 :8090   ←──────┼─TCP────┼─ :19521  MID-360 点云 + IMU 推流           │
+│                                               ←─────→┼─HTTP───┼─ :19522  麦克风收音 / 喇叭播报 / D435i 图像 │
+│ g1_tour_guide_brain   (CUDA 12.8, sm_120)            │ 5G WiFi│                                             │
+│   :8110 Qwen3VL-8B   :8115 ASR+TTS   :8100 Brain     │        │  eth0 192.168.123.x → G1 底层 DDS           │
+└──────────────────────────────────────────────────────┘        └─────────────────────────────────────────────┘
 ```
+
+- **PC2 = 感官 + 四肢 + 硬件安全兜底**：只做传感器采集、执行运动 / 手势 / 播报，以及遥控器接管、倾角保护、断网 0.8s 本地刹停。不跑定位、导航和 AI 模型。
+- **5090 = 大脑 + 小脑 + 控制台**：所有重计算都在这里，包括 3D 定位、Nav2、VLM、ASR / TTS、导览状态机和 Web 控制台。
+
+### PC2 机载进程（[`pc2_g1/`](pc2_g1)）
+
+| 进程 | 端口 | 职责 |
+| :--- | ---: | :--- |
+| `g1_pc2_vel_bridge.cpp` | UDP `19520` | `LocoClient` 行走、`G1ArmActionClient` 手势（23 个内置手势 + 4 个表演）；物理遥控器最高优先级；单按 `Select` 取消导航，单按 `F1` 取消并锁底盘；>12° 倾角保护；0.8s 看门狗；20Hz 回传电量 / 温度 / 遥控状态 |
+| `g1_pc2_sensor_stream.py` | TCP `19521` | 打开 Livox MID-360，推送原始点云 + IMU |
+| `g1_pc2_media_bridge.py` | HTTP `19522` | 机载麦克风组播收音 + VAD 切段上传；接管 G1 喇叭播放 TTS（自适应响度）；D435i RGB 帧上传 |
+
+### 5090 容器与服务
+
+| 容器 | 端口 / 模块 | 职责 |
+| :--- | :--- | :--- |
+| `g1_tour_guide_humble` | `as2_localizer_node` | AS2 全局重定位 + 10Hz 跟踪，发布 `map→odom→base_link`，输出去地面后的障碍点云 |
+| | Nav2 | `NavfnPlanner (A*)` + `RegulatedPurePursuit`（备用 `MPPI`），自定义双足行为树 [`g1_nav_bt.xml`](ros2_ws/src/g1_tour_bridge/config/g1_nav_bt.xml) |
+| | `cmd_vel_bridge_node` | 底盘锁 / 急停 / 遥控 / 定位丢失 / 前向硬刹门控，20Hz 下发 PC2 |
+| | `tour_bridge_node` | 多站导览与单点到站讲解、AS2 闭环短距移动 / 转向、讲话伴随手势、TTS 下发；预览代理 `:8095` |
+| | Web 控制台 `:8090` | 桌面 / 手机端控制台、地图点位与知识库管理、唤醒词门控 |
+| `g1_tour_guide_brain` | `:8110` | `llama-server`：`Qwen3VL-8B-Instruct Q4_K_M`（可切换 `Bonsai-27B`） |
+| | `:8115` | ASR：`SeACo-Paraformer-large` + `FSMN-VAD` + 热词；TTS：`CosyVoice2-0.5B` 流式 |
+| | `:8100` | `brain_server`：快路径指令、ReAct Agent + MCP 工具、18F 知识库 RAG |
+
+---
+
+## 2. 日常使用
+
+**前提**：G1 开机，PC2 与 5090 都连上 `1801_5G`。
+
+```bash
+cd /home/swf/ROBOT/g1_tour_guide
+
+# 1) 部署并启动 PC2 机载端（G1 每次开机后执行）
+./pc2_g1/deploy_to_pc2.sh
+
+# 2) 启动 AI 大脑（qwen3_vl_8b | bonsai_27b | bonsai_27b_medium）
+./scripts/g1_brain.sh start qwen3_vl_8b
+
+# 3) 启动导航栈 + 控制台（live 真机 | sim 离线仿真）
+./scripts/g1_console.sh start live
+
+# 状态 / 停止
+./scripts/g1_console.sh status
+./scripts/g1_brain.sh status
+./scripts/g1_console.sh stop
+```
+
+- 控制台：本机 http://127.0.0.1:8090 ，手机（同一 Wi-Fi）http://192.168.1.107:8090
+- 启动后底盘和手势**默认锁定**（`ENABLE_LOCOMOTION=false`、`ENABLE_GESTURES=false`），需要在控制台手动解锁。
+- 现场紧急停止：控制台“急停”，或遥控器单按 `Select`（取消导航）/ `F1`（取消导航并锁底盘）。随时推摇杆即可接管。
+- 语音交互需带唤醒词，例如“小宇，带我去看看机械狗”“小宇，前进一米”。
+
+---
+
+## 3. 当前进度
+
+| 模块 | 状态 |
+| :--- | :--- |
+| AS2 定位（MID-360 + IMU，10Hz） | ✅ 真机稳定 |
+| Nav2 单点 / 多点导航、遥控接管、急停 | ✅ 真机可用；🔧 直行跑偏、绕行人、跨房间仍在调 |
+| 闭环短距移动 / 转向（“前进一米”“左转 90 度”） | 🔧 已实现，待真机复测 |
+| 语音（Paraformer ASR + CosyVoice2 TTS + 唤醒词） | ✅ 近场可用；🔧 远场识别、TTS 偶发多余字 |
+| G1 内置手势 / 讲话伴随手势 | ✅ 可用；⚠️ `id=33` 右手抚胸会导致后退失稳 |
+| 视觉问答（D435i + Qwen3VL） | ✅ 可用 |
+| 到站自动讲解 / 多站导览状态机 | ✅ 已接通，待完整真机验收 |
+| 电量遥测、遥控快捷键、控制台 G1 化 | ✅ 完成 |
+
+**待办**：远场 ASR 继续优化、PC2 安装 `onnxruntime` 启用 Silero VAD、18F 14 个房间点位与讲解词补全、禁行区（KeepoutFilter）、YOLOE 视觉寻物。
+
+---
+
+## 4. 目录结构
+
+```text
+g1_tour_guide/
+├── pc2_g1/                         # ★ G1 机载端：速度/手势桥、雷达推流、音视频桥、部署脚本
+├── ros2_ws/src/g1_tour_bridge/     # ★ G1 ROS 2 包：AS2 定位、Nav2 参数与行为树、底盘桥、导览桥
+├── scripts/g1_console.sh           # ★ 导航栈 + 控制台启停
+├── scripts/g1_brain.sh             # ★ AI 大脑启停
+├── docker-compose.g1.yml           # ★ G1 双容器编排
+├── docker/Dockerfile.g1.{ros,brain}
+├── config/                         # 动作库 robot_actions.yaml、人设、TTS 读法、scenes/floor_18f 场景点位
+├── services/                       # brain_server（大脑/ASR/TTS/RAG）、web_console（Flask + React 前端）
+├── tests/                          # pytest 回归测试（大部分继承自 X2 基线）
+├── docs/                           # X2 时期文档（含原 README：docs/README_X2_baseline.md）
+└── ros2_ws/src/agibot_x2_*  等     # X2 遗留包（接口消息仍在复用）
+```
+
+带 ★ 的是 G1 新增的核心部分。
+
+---
+
+## 5. 约定
+
+- **不提交到 Git**：模型权重（`models/`、`*.gguf`、`*.onnx`）、地图（`config/scenes/*/maps/`）、日志、ROS 构建产物。模型和 AS2 地图通过只读挂载引用 `/home/swf/ROBOT/from_4090/`。
+- **只读目录**：`/home/swf/ROBOT/from_4090/` 和 `/home/swf/ROBOT/g1_nav/` 是旧 4090 的备份，不要修改。
+- **分支**：`master` 放相对稳定的版本；调试改动先进 `dev/*` 分支，真机验证通过后再合并并打 tag。
+- **安全**：任何脚本和自动化测试都不能绕过遥控器接管、急停、倾角保护和看门狗。
