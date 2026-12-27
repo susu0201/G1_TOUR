@@ -30,7 +30,7 @@ from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from scipy.spatial.transform import Rotation
-from sensor_msgs.msg import PointCloud2, PointField
+from sensor_msgs.msg import LaserScan, PointCloud2, PointField
 from std_msgs.msg import Float32, String
 from tf2_ros import TransformBroadcaster
 
@@ -38,6 +38,7 @@ from g1_tour_bridge.g1_kinematics import (
     livox_points_to_base_obstacles,
     map_livox_from_2d_pose,
     map_pelvis_from_map_livox,
+    obstacles_to_laserscan_ranges,
     quat_from_rpy,
 )
 
@@ -67,6 +68,22 @@ def _make_pointcloud2(stamp: Any, frame_id: str, pts: np.ndarray) -> PointCloud2
     return msg
 
 
+def _make_laserscan(stamp: Any, frame_id: str, ranges: np.ndarray, *, min_range: float = 0.38, max_range: float = 10.0) -> LaserScan:
+    n = int(len(ranges))
+    msg = LaserScan()
+    msg.header.stamp = stamp
+    msg.header.frame_id = frame_id
+    msg.angle_min = -math.pi
+    msg.angle_max = math.pi - (math.tau / float(n))
+    msg.angle_increment = math.tau / float(n)
+    msg.time_increment = 0.0
+    msg.scan_time = 0.1
+    msg.range_min = float(min_range)
+    msg.range_max = float(max_range)
+    msg.ranges = [float(v) for v in ranges]
+    return msg
+
+
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
     buf = bytearray(n)
     view = memoryview(buf)
@@ -84,18 +101,53 @@ class G1As2LocalizerNode(Node):
     def __init__(self) -> None:
         super().__init__("g1_as2_localizer")
 
+        repo_root = (
+            os.environ.get("AGIBOT_PROJECT_ROOT")
+            or os.environ.get("AGIBOT_TOUR_GUIDE_ROOT")
+            or "/home/swf/ROBOT/g1_tour_guide"
+        ).rstrip("/")
+        default_tracker = os.environ.get(
+            "AS2_TRACKER_BIN",
+            os.path.join(repo_root, "pc2_g1", "as2", "tracker")
+            if os.path.isfile(os.path.join(repo_root, "pc2_g1", "as2", "tracker"))
+            else "/home/swf/ROBOT/from_4090/g1-nav2-20261218/tracker",
+        )
+        default_planes = os.environ.get(
+            "AS2_PLANES_FILE",
+            os.path.join(repo_root, "data", "as2", "planes")
+            if os.path.isfile(os.path.join(repo_root, "data", "as2", "planes"))
+            else "/home/swf/ROBOT/from_4090/g1-nav2-20261218/planes",
+        )
+        default_map_pcd = os.environ.get(
+            "AS2_MAP_PCD",
+            os.path.join(repo_root, "data", "as2", "explore_1201_0551", "map.pcd")
+            if os.path.isfile(os.path.join(repo_root, "data", "as2", "explore_1201_0551", "map.pcd"))
+            else "/home/swf/ROBOT/from_4090/robot_console_data/maps/explore_1201_0551/map.pcd",
+        )
+        default_reg_dir = os.environ.get(
+            "AS2_REG_DIR",
+            os.path.join(repo_root, "pc2_g1", "as2")
+            if os.path.isfile(os.path.join(repo_root, "pc2_g1", "as2", "registration.py"))
+            else "/home/swf/ROBOT/g1_nav/workstation",
+        )
+        default_prior_map = os.path.join(repo_root, "config", "scenes", "floor_18f", "maps", "18F_edit", "cloud.npy")
+
         self.declare_parameter("mode", "sim")
-        self.declare_parameter("pc2_host", "192.168.1.50")
+        self.declare_parameter("pc2_host", os.environ.get("PC2_HOST", "192.168.1.50"))
         self.declare_parameter("pc2_sensor_port", 19521)
-        self.declare_parameter("as2_tracker_bin", "/home/swf/ROBOT/from_4090/g1-nav2-20261218/tracker")
-        self.declare_parameter("as2_planes_file", "/home/swf/ROBOT/from_4090/g1-nav2-20261218/planes")
-        self.declare_parameter("as2_map_pcd", "/home/swf/ROBOT/from_4090/robot_console_data/maps/explore_1201_0551/map.pcd")
-        self.declare_parameter("as2_reg_dir", "/home/swf/ROBOT/g1_nav/workstation")
-        self.declare_parameter("prior_map_path", "/home/swf/ROBOT/g1_tour_guide/config/scenes/floor_18f/maps/18F_edit/cloud.npy")
+        self.declare_parameter("as2_tracker_bin", default_tracker)
+        self.declare_parameter("as2_planes_file", default_planes)
+        self.declare_parameter("as2_map_pcd", default_map_pcd)
+        self.declare_parameter("as2_reg_dir", default_reg_dir)
+        self.declare_parameter("prior_map_path", default_prior_map)
         # Default verified free-space start inside Room 1801 on 18F_edit
         self.declare_parameter("init_x", 0.467)
         self.declare_parameter("init_y", -0.727)
         self.declare_parameter("init_yaw", 0.0)
+        # Realistic G1 biped dynamics (active ONLY in mode='sim', zero impact on mode='live')
+        self.declare_parameter("sim_biped_lag_s", 0.25)
+        self.declare_parameter("sim_deadband_vx", 0.08)
+        self.declare_parameter("sim_deadband_wz", 0.12)
 
         self.mode = str(self.get_parameter("mode").value or "sim").strip().lower()
         self.pc2_host = str(self.get_parameter("pc2_host").value or "192.168.1.50").strip()
@@ -105,6 +157,9 @@ class G1As2LocalizerNode(Node):
         self.as2_map_pcd = str(self.get_parameter("as2_map_pcd").value)
         self.as2_reg_dir = str(self.get_parameter("as2_reg_dir").value)
         self._prior_map_path = str(self.get_parameter("prior_map_path").value)
+        self.sim_biped_lag_s = max(0.0, float(self.get_parameter("sim_biped_lag_s").value))
+        self.sim_deadband_vx = max(0.0, float(self.get_parameter("sim_deadband_vx").value))
+        self.sim_deadband_wz = max(0.0, float(self.get_parameter("sim_deadband_wz").value))
 
         self._lock = threading.Lock()
         self._pose_x = float(self.get_parameter("init_x").value)
@@ -139,6 +194,8 @@ class G1As2LocalizerNode(Node):
         self._pending_seed_matrix: Optional[np.ndarray] = None
         self._stop_event = threading.Event()
         self._last_cloud_pub_mono = 0.0
+        self._last_costmap_clear_mono = -1e9
+        self._lost_since_mono: Optional[float] = 0.0 if self.mode != "sim" else None
 
         be_qos = QoSProfile(
             depth=5,
@@ -152,6 +209,8 @@ class G1As2LocalizerNode(Node):
         self._odom_pub = self.create_publisher(Odometry, "/slam/localized_odom", 10)
         self._reloc_pub = self.create_publisher(String, "/slam/reloc_status", be_qos)
         self._obs_cloud_pub = self.create_publisher(PointCloud2, "/g1/obstacles_cloud", be_qos)
+        # Publish 360-deg denoised LaserScan RELIABLE (compatible with both RELIABLE & BEST_EFFORT Nav2 costmaps)
+        self._obs_scan_pub = self.create_publisher(LaserScan, "/g1/obstacles_scan", 10)
         self._world_cloud_pub = self.create_publisher(PointCloud2, "/cloud_registered", be_qos)
         self._front_obs_pub = self.create_publisher(Float32, "/g1/front_obstacle_m", 10)
         self._clear_local_cli = self.create_client(ClearEntireCostmap, "/local_costmap/clear_entirely_local_costmap")
@@ -205,6 +264,12 @@ class G1As2LocalizerNode(Node):
             self._pose_y = y
             self._pose_yaw = yaw
             if self.mode == "sim":
+                self._vx = 0.0
+                self._vy = 0.0
+                self._wz = 0.0
+                self._cmd_vx = 0.0
+                self._cmd_vy = 0.0
+                self._cmd_wz = 0.0
                 self._relocalized = True
                 self._status_msg = "sim_initialpose"
             else:
@@ -246,9 +311,25 @@ class G1As2LocalizerNode(Node):
                 dt = max(0.0, min(0.2, now_mono - self._last_sim_mono))
                 self._last_sim_mono = now_mono
                 if (now_mono - self._last_cmd_mono) <= 0.8:
-                    vx, vy, wz = self._cmd_vx, self._cmd_vy, self._cmd_wz
+                    t_vx, t_vy, t_wz = self._cmd_vx, self._cmd_vy, self._cmd_wz
                 else:
-                    vx, vy, wz = 0.0, 0.0, 0.0
+                    t_vx, t_vy, t_wz = 0.0, 0.0, 0.0
+                # Realistic Unitree G1 biped deadband & stepping inertia:
+                # - Linear speed below deadband produces no step
+                # - Pure in-place spin below deadband produces no rotation (while walking, small wz still curves)
+                if abs(t_vx) < self.sim_deadband_vx:
+                    t_vx = 0.0
+                if abs(t_vy) < self.sim_deadband_vx:
+                    t_vy = 0.0
+                if abs(t_vx) < 1e-4 and abs(t_vy) < 1e-4 and abs(t_wz) < self.sim_deadband_wz:
+                    t_wz = 0.0
+                if self.sim_biped_lag_s > 1e-3:
+                    alpha = dt / (self.sim_biped_lag_s + dt)
+                    vx = self._vx + alpha * (t_vx - self._vx)
+                    vy = self._vy + alpha * (t_vy - self._vy)
+                    wz = self._wz + alpha * (t_wz - self._wz)
+                else:
+                    vx, vy, wz = t_vx, t_vy, t_wz
                 c, s = math.cos(self._pose_yaw), math.sin(self._pose_yaw)
                 self._pose_x += (vx * c - vy * s) * dt
                 self._pose_y += (vx * s + vy * c) * dt
@@ -327,7 +408,9 @@ class G1As2LocalizerNode(Node):
 
         stamp = self.get_clock().now().to_msg()
         if not obs_list:
-            self._obs_cloud_pub.publish(_make_pointcloud2(stamp, "base_link", np.empty((0, 3), dtype=np.float32)))
+            empty = np.empty((0, 3), dtype=np.float32)
+            self._obs_cloud_pub.publish(_make_pointcloud2(stamp, "base_link", empty))
+            self._obs_scan_pub.publish(_make_laserscan(stamp, "base_link", obstacles_to_laserscan_ranges(empty)))
             self._front_obs_pub.publish(Float32(data=-1.0))
             return
 
@@ -349,12 +432,15 @@ class G1As2LocalizerNode(Node):
 
         arr_base = np.asarray(pts_base, dtype=np.float32) if pts_base else np.empty((0, 3), dtype=np.float32)
         self._obs_cloud_pub.publish(_make_pointcloud2(stamp, "base_link", arr_base))
+        self._obs_scan_pub.publish(
+            _make_laserscan(stamp, "base_link", obstacles_to_laserscan_ranges(arr_base, min_support_pts=1))
+        )
         if pts_world:
             self._world_cloud_pub.publish(_make_pointcloud2(stamp, "map", np.asarray(pts_world, dtype=np.float32)))
 
         front_m = -1.0
         if len(arr_base) > 0:
-            fwd = (arr_base[:, 0] >= 0.30) & (arr_base[:, 0] <= 2.20) & (np.abs(arr_base[:, 1]) <= 0.34)
+            fwd = (arr_base[:, 0] >= 0.38) & (arr_base[:, 0] <= 2.50) & (np.abs(arr_base[:, 1]) <= 0.38)
             if np.any(fwd):
                 front_m = float(np.percentile(arr_base[fwd, 0], 10))
         self._front_obs_pub.publish(Float32(data=front_m))
@@ -376,13 +462,13 @@ class G1As2LocalizerNode(Node):
         return new_head + imu_bytes + raw_frame[imu_end:]
 
     @staticmethod
-    def _count_warmup_imu(frames: List[Any], t0: float) -> int:
+    def _count_warmup_imu(frames: List[Any], t0: float, imu_end_sec: float = 9.0) -> int:
         cnt = 0
         for item in frames:
             imu = item[3]
             if len(imu) > 0:
                 t_rel = imu[:, 0] - t0
-                cnt += int(np.count_nonzero((t_rel >= 0.5) & (t_rel < 9.0)))
+                cnt += int(np.count_nonzero((t_rel >= 0.5) & (t_rel < imu_end_sec)))
         return cnt
 
     def _run_global_registration(self, frames: List[Tuple[bytes, float, float, np.ndarray, np.ndarray, Tuple[float, ...]]]) -> Optional[np.ndarray]:
@@ -404,7 +490,8 @@ class G1As2LocalizerNode(Node):
             reg.prepare(map_pcd.read_bytes())
             ts = np.array([f[2] for f in frames], dtype=np.float64)
             ts = ts - ts[0]  # Normalize window to start at t=0.0 so retries match [0.4..6.8] windows
-            pts_list = [f[4][:, :3] for f in frames]
+            # Registration voxelizes at 0.08m internally; cap per-frame input to ~6000 pts for fast ARM64 convergence
+            pts_list = [f[4][:: max(1, len(f[4]) // 6000), :3] for f in frames]
             gravity = np.asarray([f[5][4:7] for f in frames], dtype=np.float64)
             ds = {
                 "t": (ts * 1e9).astype("int64"),
@@ -424,19 +511,25 @@ class G1As2LocalizerNode(Node):
             self.get_logger().warn(f"AS2 global registration exception: {exc}")
         return None
 
-    def _spawn_tracker(self, workdir: Path, seed_matrix: np.ndarray) -> subprocess.Popen:
-        # The compiled AS2 tracker binary opens /home/swf/g1-nav2-20261218/planes directly
-        expected_planes = Path("/home/swf/g1-nav2-20261218/planes")
-        if not expected_planes.exists():
-            expected_planes.parent.mkdir(parents=True, exist_ok=True)
-            expected_planes.symlink_to(self.as2_planes_file)
+    def _spawn_tracker(self, workdir: Path, seed_matrix: np.ndarray, warmup_sec: float = 7.0) -> subprocess.Popen:
+        # Backward-compat symlink if legacy tracker binary hardcodes /home/swf/g1-nav2-20261218/planes
+        try:
+            expected_planes = Path("/home/swf/g1-nav2-20261218/planes")
+            if not expected_planes.exists():
+                expected_planes.parent.mkdir(parents=True, exist_ok=True)
+                expected_planes.symlink_to(self.as2_planes_file)
+        except Exception:
+            pass
         seed_file = workdir / "seed.txt"
         np.savetxt(seed_file, seed_matrix, fmt="%.12f")
+        env = dict(os.environ)
+        env["AS2_PLANES_FILE"] = self.as2_planes_file
         return subprocess.Popen(
-            [self.as2_tracker_bin, str(seed_file)],
+            [self.as2_tracker_bin, str(seed_file), self.as2_planes_file, f"{warmup_sec:.2f}"],
             cwd=str(workdir),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            env=env,
             bufsize=0,
         )
 
@@ -471,7 +564,7 @@ class G1As2LocalizerNode(Node):
                             while not stop_reader.is_set() and not self._stop_event.is_set():
                                 head = _recv_exact(sock, PACK_STRUCT.size)
                                 recv_t, stamp_t, end_t, m_imu, n_pts = PACK_STRUCT.unpack(head)
-                                if not (0 <= m_imu <= 2000 and 10 <= n_pts <= 15000):
+                                if not (0 <= m_imu <= 2000 and 10 <= n_pts <= 40000):
                                     raise ValueError(f"bad_packet_dims m={m_imu} n={n_pts}")
                                 body = _recv_exact(sock, m_imu * 32 + n_pts * 16)
                                 meta_raw = _recv_exact(sock, META_STRUCT.size)
@@ -495,10 +588,12 @@ class G1As2LocalizerNode(Node):
                         self._relocalized = False
                         self._status_msg = "warming_up_for_reloc"
 
-                    # Collect a clean >=9.3s warmup buffer (>=1250 IMU samples in [0.5, 9.0))
-                    # so both registration.register() and C++ tracker gyro-bias init always succeed.
+                    # Collect warmup buffer:
+                    # - Manual /initialpose seed: >=3.6s (>=420 IMU samples in [0.5, 3.3)) -> fast restart
+                    # - Automatic global registration: >=7.2s (>=920 IMU samples in [0.5, 6.9)) -> matches [0.4..6.8] windows
                     warmup_buf: List[Any] = []
                     seed_matrix: Optional[np.ndarray] = None
+                    tracker_warmup_sec: float = 7.0
                     with self._lock:
                         if self._pending_seed_matrix is not None:
                             seed_matrix = self._pending_seed_matrix.copy()
@@ -520,24 +615,27 @@ class G1As2LocalizerNode(Node):
 
                         t0_cand = warmup_buf[0][2] - 0.05
                         span = warmup_buf[-1][1] - t0_cand
-                        imu_ok = (len(warmup_buf) >= 92 and span >= 9.3 and self._count_warmup_imu(warmup_buf, t0_cand) >= 1250)
-                        if seed_matrix is not None and imu_ok:
+                        fast_ok = (len(warmup_buf) >= 36 and span >= 3.6 and self._count_warmup_imu(warmup_buf, t0_cand, 3.3) >= 420)
+                        global_ok = (len(warmup_buf) >= 72 and span >= 7.2 and self._count_warmup_imu(warmup_buf, t0_cand, 6.9) >= 920)
+                        if seed_matrix is not None and fast_ok:
+                            tracker_warmup_sec = min(7.0, max(3.4, span - 0.15))
                             break
-                        if seed_matrix is None and imu_ok:
+                        if seed_matrix is None and global_ok:
                             with self._lock:
                                 self._status_msg = "running_global_registration"
                             seed_matrix = self._run_global_registration(warmup_buf)
                             if seed_matrix is not None:
+                                tracker_warmup_sec = min(7.0, max(3.4, span - 0.15))
                                 break
-                            # Keep recent ~3s tail; span will cleanly rebuild to >=9.3s before next retry
-                            warmup_buf = warmup_buf[-30:]
+                            # Keep recent ~2s tail; span will cleanly rebuild to >=7.2s before next retry
+                            warmup_buf = warmup_buf[-20:]
 
                     if seed_matrix is None:
                         stop_reader.set()
                         continue
 
                     tracker_t0 = warmup_buf[0][2] - 0.05
-                    proc = self._spawn_tracker(workdir, seed_matrix)
+                    proc = self._spawn_tracker(workdir, seed_matrix, warmup_sec=tracker_warmup_sec)
                     self._reseed_event.clear()
                     self._global_reloc_event.clear()
                     assert proc.stdin is not None
@@ -550,6 +648,9 @@ class G1As2LocalizerNode(Node):
                     first_pending: Optional[Any] = warmup_buf[-1]
 
                     prev_pose: Optional[Tuple[float, float, float, float]] = None
+                    tilted_since: Optional[float] = None
+                    weak_since: Optional[float] = None
+                    last_auto_reloc_mono: float = time.monotonic()
                     while not self._stop_event.is_set() and rclpy.ok():
                         if self._reseed_event.is_set():
                             self._reseed_event.clear()
@@ -562,12 +663,14 @@ class G1As2LocalizerNode(Node):
                                     self._relocalized = False
                                 break  # Break inner loop to run fresh global registration
                             cand_t0 = ring_buf[0][2] - 0.05 if ring_buf else 0.0
-                            if len(ring_buf) >= 92 and (ring_buf[-1][1] - cand_t0) >= 9.3 and self._count_warmup_imu(ring_buf, cand_t0) >= 1250:
+                            cand_span = (ring_buf[-1][1] - cand_t0) if ring_buf else 0.0
+                            if len(ring_buf) >= 36 and cand_span >= 3.6 and self._count_warmup_imu(ring_buf, cand_t0, 3.3) >= 420:
                                 if proc is not None:
                                     proc.kill()
                                     proc.wait(timeout=2)
                                 tracker_t0 = cand_t0
-                                proc = self._spawn_tracker(workdir, new_seed)
+                                reseed_warmup = min(7.0, max(3.4, cand_span - 0.15))
+                                proc = self._spawn_tracker(workdir, new_seed, warmup_sec=reseed_warmup)
                                 assert proc.stdin is not None
                                 for pkt in ring_buf[:-1]:
                                     proc.stdin.write(self._shift_raw_frame(pkt[0], tracker_t0))
@@ -614,43 +717,100 @@ class G1As2LocalizerNode(Node):
                         m_livox[:3, :3] = Rotation.from_quat([qx_l, qy_l, qz_l, qw_l]).as_matrix()
                         bx, by, bz, broll, bpitch, byaw = map_pelvis_from_map_livox(m_livox)
 
+                        upright_ok = (abs(broll) <= 0.25 and abs(bpitch) <= 0.25)
+                        good = upright_ok and (
+                            (state_code in (1, 2) and hit_ratio >= 0.50 and matched_cnt >= 45)
+                            or (hit_ratio >= 0.70 and matched_cnt >= 120)
+                        )
+                        now_mono_chk = time.monotonic()
+                        if not upright_ok:
+                            if tilted_since is None:
+                                tilted_since = now_mono_chk
+                            elif (now_mono_chk - tilted_since) >= 3.0 and (now_mono_chk - last_auto_reloc_mono) >= 20.0:
+                                self.get_logger().warn(
+                                    f"AS2 pose tilted (roll={math.degrees(broll):.1f}deg, pitch={math.degrees(bpitch):.1f}deg) "
+                                    "for >=3s; triggering automatic global relocalization"
+                                )
+                                last_auto_reloc_mono = now_mono_chk
+                                self._global_reloc_event.set()
+                                self._reseed_event.set()
+                                tilted_since = None
+                                weak_since = None
+                        else:
+                            tilted_since = None
+
+                        if not good and upright_ok:
+                            if weak_since is None:
+                                weak_since = now_mono_chk
+                            elif (now_mono_chk - weak_since) >= 8.0 and (now_mono_chk - last_auto_reloc_mono) >= 30.0:
+                                self.get_logger().warn(
+                                    f"AS2 tracking weak (state={state_code}, hit={hit_ratio:.2f}, matched={matched_cnt}) "
+                                    "for >=8s; triggering automatic global relocalization"
+                                )
+                                last_auto_reloc_mono = now_mono_chk
+                                self._global_reloc_event.set()
+                                self._reseed_event.set()
+                                weak_since = None
+                        else:
+                            weak_since = None
                         vx_est, wz_est = 0.0, 0.0
                         if prev_pose is not None:
                             dt = stamp_t - prev_pose[0]
                             if 0.01 < dt < 0.5:
                                 dx, dy = bx - prev_pose[1], by - prev_pose[2]
-                                vx_est = (dx * math.cos(byaw) + dy * math.sin(byaw)) / dt
-                                wz_est = math.remainder(byaw - prev_pose[3], math.tau) / dt
-                        prev_pose = (stamp_t, bx, by, byaw)
+                                vx_est = max(-0.8, min(0.8, (dx * math.cos(byaw) + dy * math.sin(byaw)) / dt))
+                                wz_est = max(-1.5, min(1.5, math.remainder(byaw - prev_pose[3], math.tau) / dt))
+                        if good:
+                            prev_pose = (stamp_t, bx, by, byaw)
 
-                        good = (
-                            (state_code in (1, 2) and hit_ratio >= 0.50 and matched_cnt >= 45)
-                            or (hit_ratio >= 0.70 and matched_cnt >= 120)
-                        )
                         now_mono = time.monotonic()
-                        became_localized = False
+                        should_clear_costmap = False
                         with self._lock:
                             was_reloc = self._relocalized
-                            self._pose_x = bx
-                            self._pose_y = by
-                            self._pose_z = bz
-                            self._pose_roll = broll
-                            self._pose_pitch = bpitch
-                            self._pose_yaw = byaw
-                            self._vx = 0.45 * vx_est + 0.55 * self._vx
-                            self._vy = 0.0
-                            self._wz = 0.45 * wz_est + 0.55 * self._wz
                             self._relocalized = good
                             if good:
+                                # Only publish/update TF pose from verified good tracker frames (never inject drifted pose into TF)
+                                self._pose_x = bx
+                                self._pose_y = by
+                                self._pose_z = bz
+                                self._pose_roll = broll
+                                self._pose_pitch = bpitch
+                                self._pose_yaw = byaw
+                                # Lighter smoothing (0.75/0.25) cuts velocity lag fed into MPPI rollout
+                                self._vx = 0.75 * vx_est + 0.25 * self._vx
+                                self._vy = 0.0
+                                self._wz = 0.75 * wz_est + 0.25 * self._wz
                                 self._last_tracker_mono = now_mono
-                                if not was_reloc:
-                                    became_localized = True
+                                lost_dur = (now_mono - self._lost_since_mono) if self._lost_since_mono is not None else 0.0
+                                self._lost_since_mono = None
+                                if (
+                                    not was_reloc
+                                    and lost_dur >= 1.5
+                                    and (now_mono - self._last_costmap_clear_mono) >= 5.0
+                                ):
+                                    self._last_costmap_clear_mono = now_mono
+                                    should_clear_costmap = True
+                            else:
+                                # Freeze last good TF pose and zero twist while tracker is weak/drifted
+                                self._vx = 0.0
+                                self._vy = 0.0
+                                self._wz = 0.0
+                                if self._lost_since_mono is None:
+                                    self._lost_since_mono = now_mono
                             self._inlier_ratio = hit_ratio
                             self._rmse_m = max(0.01, (1.0 - hit_ratio) * 0.12)
                             self._matched = matched_cnt
-                            self._status_msg = "tracking" if good else f"weak(state={state_code},hit={hit_ratio:.2f})"
+                            self._status_msg = (
+                                "tracking"
+                                if good
+                                else (
+                                    f"tilted(r={math.degrees(broll):.0f},p={math.degrees(bpitch):.0f})"
+                                    if not upright_ok
+                                    else f"weak(state={state_code},hit={hit_ratio:.2f})"
+                                )
+                            )
 
-                        if became_localized:
+                        if should_clear_costmap:
                             self._request_costmap_clear()
                         if good:
                             self._publish_obstacles_from_livox(pts, m_livox)
@@ -688,8 +848,12 @@ class G1As2LocalizerNode(Node):
 
     def _publish_obstacles_from_livox(self, pts_livox: np.ndarray, m_livox: Optional[np.ndarray]) -> None:
         stamp = self.get_clock().now().to_msg()
-        obs_base, front_m = livox_points_to_base_obstacles(pts_livox, map_livox=m_livox)
-        self._obs_cloud_pub.publish(_make_pointcloud2(stamp, "base_link", obs_base))
+        # Keep full filtered obstacle cloud for lossless 360-deg scan projection, then cap PointCloud2 for UI
+        obs_full, front_m = livox_points_to_base_obstacles(pts_livox, map_livox=m_livox, max_points=20000)
+        scan_ranges = obstacles_to_laserscan_ranges(obs_full, num_beams=720, min_range_m=0.38, max_range_m=10.0, min_support_pts=3)
+        self._obs_scan_pub.publish(_make_laserscan(stamp, "base_link", scan_ranges, min_range=0.38, max_range=10.0))
+        obs_pub = obs_full[:: max(1, len(obs_full) // 3200)][:3200] if len(obs_full) > 3200 else obs_full
+        self._obs_cloud_pub.publish(_make_pointcloud2(stamp, "base_link", obs_pub))
         self._front_obs_pub.publish(Float32(data=float(front_m) if front_m is not None else -1.0))
 
         now_mono = time.monotonic()

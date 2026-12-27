@@ -1,23 +1,27 @@
-"""Lean, transparent Nav2 /cmd_vel -> Unitree G1 PC2 UDP velocity bridge.
+"""Lean, transparent Nav2 /cmd_vel -> Unitree G1 PC2 UDP velocity safety gate.
 
-Only enforces 4 clear, non-trapping safety rules:
-  1. Physical RC override (highest priority, enforced at 50Hz on PC2)
+Passes Nav2 velocity commands 1:1 without distorting turning radius or lifting speeds,
+enforcing ONLY 4 clear, non-trapping safety rules:
+  1. Physical RC override & tilt/lowstate watchdog (highest priority, enforced on PC2)
   2. Console E-stop & enable_locomotion switch (defaults to False at boot)
-  3. Generous watchdog timeout (0.8s — never trips on normal Wi-Fi jitter)
-  4. Optional toggleable forward-only ultra-close hard brake (<0.35m for 3 consecutive frames;
-     blocks ONLY vx > 0 while still permitting in-place yaw turning).
+  3. Watchdog timeout (0.8s) & localization-lost lockout
+  4. Human-safe forward proximity shield:
+     - Progressive slowdown for vx > 0 when front obstacle is in [0.72m .. 1.25m]
+     - Hard brake (vx = 0, still allowing in-place wz turn to detour) at < 0.72m (with 1.2s blind-zone latch)
 """
 from __future__ import annotations
 
 import json
 import math
+import os
 import socket
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, IO, List, Optional, Tuple
 
 import rclpy
 from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from std_msgs.msg import Float32, String
 
@@ -33,13 +37,35 @@ class G1CmdVelBridgeNode(Node):
         self.declare_parameter("min_vx", -0.12)
         self.declare_parameter("max_vy", 0.12)
         self.declare_parameter("max_wz", 0.50)
-        self.declare_parameter("linear_deadband_cut", 0.035)
-        self.declare_parameter("linear_deadband_lift", 0.12)
-        self.declare_parameter("spin_deadband_lift", 0.16)
+        self.declare_parameter("noise_deadband_vx", 0.05)
+        self.declare_parameter("noise_deadband_wz", 0.025)
+        # Pure in-place spin deadband floor ONLY when vx == 0 (avoids G1 biped <0.12 rad/s spin stall without distorting forward arcs)
+        self.declare_parameter("spin_min_gait_rps", 0.18)
+        # Optional lateral vy trim ratio during forward Nav2 walking (e.g. -0.18 cancels ~10deg leftward gait crabbing;
+        # set to 0.0 via param or G1_FORWARD_VY_TRIM_RATIO=0.0 once hardware joint calibration is performed)
+        _env_vy_trim = os.environ.get("G1_FORWARD_VY_TRIM_RATIO")
+        _default_mode = str(self.get_parameter("mode").value or "sim").strip().lower()
+        _default_vy_trim = float(_env_vy_trim) if (_env_vy_trim is not None and _env_vy_trim.strip() != "") else (-0.18 if _default_mode == "live" else 0.0)
+        self.declare_parameter("forward_vy_trim_ratio", _default_vy_trim)
         self.declare_parameter("watchdog_timeout_s", 0.80)
         self.declare_parameter("hard_brake_enabled", True)
-        self.declare_parameter("hard_brake_front_m", 0.35)
-        self.declare_parameter("hard_brake_frames", 3)
+        # Human-safe forward proximity shield (measured from pelvis center; ~0.40m chest/foot clearance at 0.72m)
+        self.declare_parameter("slowdown_front_m", 1.25)
+        self.declare_parameter("hard_brake_front_m", 0.72)
+        self.declare_parameter("hard_brake_release_m", 0.85)
+        self.declare_parameter("hard_brake_latch_s", 1.20)
+        self.declare_parameter("hard_brake_frames", 2)
+        default_bb = os.path.join(
+            (
+                os.environ.get("AGIBOT_PROJECT_ROOT")
+                or os.environ.get("AGIBOT_TOUR_GUIDE_ROOT")
+                or "/home/swf/ROBOT/g1_tour_guide"
+            ).rstrip("/"),
+            "logs",
+            "nav_blackbox.csv",
+        )
+        self.declare_parameter("blackbox_csv_path", default_bb)
+        self.declare_parameter("blackbox_max_bytes", 5 * 1024 * 1024)
 
         self.mode = str(self.get_parameter("mode").value or "sim").strip().lower()
         self.pc2_host = str(self.get_parameter("pc2_host").value or "192.168.1.50").strip()
@@ -48,17 +74,25 @@ class G1CmdVelBridgeNode(Node):
         self.min_vx = float(self.get_parameter("min_vx").value)
         self.max_vy = float(self.get_parameter("max_vy").value)
         self.max_wz = float(self.get_parameter("max_wz").value)
-        self.linear_deadband_cut = float(self.get_parameter("linear_deadband_cut").value)
-        self.linear_deadband_lift = float(self.get_parameter("linear_deadband_lift").value)
-        self.spin_deadband_lift = float(self.get_parameter("spin_deadband_lift").value)
+        self.noise_deadband_vx = float(self.get_parameter("noise_deadband_vx").value)
+        self.noise_deadband_wz = float(self.get_parameter("noise_deadband_wz").value)
+        self.spin_min_gait_rps = max(0.0, float(self.get_parameter("spin_min_gait_rps").value))
+        self.forward_vy_trim_ratio = max(-0.30, min(0.30, float(self.get_parameter("forward_vy_trim_ratio").value)))
         self.watchdog_timeout_s = float(self.get_parameter("watchdog_timeout_s").value)
         self.hard_brake_enabled = bool(self.get_parameter("hard_brake_enabled").value)
         self.hard_brake_front_m = float(self.get_parameter("hard_brake_front_m").value)
+        self.slowdown_front_m = max(self.hard_brake_front_m + 0.15, float(self.get_parameter("slowdown_front_m").value))
+        self.hard_brake_release_m = max(self.hard_brake_front_m + 0.08, float(self.get_parameter("hard_brake_release_m").value))
+        self.hard_brake_latch_s = max(0.0, float(self.get_parameter("hard_brake_latch_s").value))
         self.hard_brake_frames = max(1, int(self.get_parameter("hard_brake_frames").value))
+        self.blackbox_csv_path = str(self.get_parameter("blackbox_csv_path").value or "").strip()
+        self.blackbox_max_bytes = max(256 * 1024, int(self.get_parameter("blackbox_max_bytes").value))
 
         self._lock = threading.Lock()
         self._raw_cmd: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._last_applied_cmd: Tuple[float, float, float] = (0.0, 0.0, 0.0)
         self._last_cmd_mono: float = -1e9
+        self._last_zeroed_warn_mono: float = -1e9
         self._enable_locomotion: bool = False
         self._enable_gestures: bool = False
         self._estop: bool = False
@@ -72,12 +106,27 @@ class G1CmdVelBridgeNode(Node):
         self._pc2_gesture_ret: int = 0
         self._front_obstacle_m: Optional[float] = None
         self._front_close_streak: int = 0
+        self._hard_brake_latched_until: float = 0.0
         self._last_reason: str = "locomotion_locked"
         self._seq: int = 0
+
+        # Live odom cache & 10Hz CSV flight recorder
+        self._odom_x: float = 0.0
+        self._odom_y: float = 0.0
+        self._odom_yaw: float = 0.0
+        self._odom_vx: float = 0.0
+        self._odom_wz: float = 0.0
+        self._bb_file: Optional[IO[str]] = None
+        self._bb_rows_since_flush: int = 0
+        self._open_blackbox_file()
 
         # PC2 UDP link state (live mode)
         self._pc2_connected: bool = self.mode == "sim"
         self._pc2_rc_override: bool = False
+        self._pc2_lowstate_ok: bool = True
+        self._pc2_block_reason: str = "ok"
+        self._pc2_applied_vx: float = 0.0
+        self._pc2_applied_wz: float = 0.0
         self._pc2_rc_cancel_seq: int = 0
         self._pc2_rc_lock_seq: int = 0
         self._pc2_tilt_deg: float = 0.0
@@ -91,6 +140,7 @@ class G1CmdVelBridgeNode(Node):
             self._sock.setblocking(False)
 
         self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10)
+        self.create_subscription(Odometry, "/slam/localized_odom", self._on_odom, 10)
         self.create_subscription(String, "/g1/safety_state", self._on_safety_state, 10)
         self.create_subscription(Float32, "/g1/front_obstacle_m", self._on_front_obstacle, 10)
         self.create_subscription(String, "/g1/gesture_cmd", self._on_gesture_cmd, 10)
@@ -103,8 +153,81 @@ class G1CmdVelBridgeNode(Node):
 
         self.get_logger().info(
             f"g1_cmd_vel_bridge ready (mode={self.mode}, vx=[{self.min_vx},{self.max_vx}], "
-            f"wz={self.max_wz}, watchdog={self.watchdog_timeout_s}s, hard_brake={self.hard_brake_enabled}@{self.hard_brake_front_m}m)"
+            f"wz={self.max_wz}, spin_floor={self.spin_min_gait_rps}, vy_trim={self.forward_vy_trim_ratio:+.3f}, "
+            f"watchdog={self.watchdog_timeout_s}s, hard_brake={self.hard_brake_enabled}@{self.hard_brake_front_m}m, "
+            f"blackbox={self.blackbox_csv_path or 'off'})"
         )
+
+    def _open_blackbox_file(self) -> None:
+        if not self.blackbox_csv_path:
+            return
+        try:
+            parent = os.path.dirname(self.blackbox_csv_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            need_header = (not os.path.exists(self.blackbox_csv_path)) or (os.path.getsize(self.blackbox_csv_path) == 0)
+            self._bb_file = open(self.blackbox_csv_path, "a", encoding="utf-8", buffering=1)
+            if need_header:
+                self._bb_file.write(
+                    "ts,x,y,yaw,odom_vx,odom_wz,raw_vx,raw_wz,applied_vx,applied_wz,pc2_vx,pc2_wz,front_m,reason\n"
+                )
+        except Exception as exc:
+            self._bb_file = None
+            self.get_logger().warn(f"Failed to open blackbox CSV {self.blackbox_csv_path}: {exc}")
+
+    def _write_blackbox_row(
+        self,
+        ts_wall: float,
+        ox: float,
+        oy: float,
+        oyaw: float,
+        ovx: float,
+        owz: float,
+        raw_vx: float,
+        raw_wz: float,
+        app_vx: float,
+        app_wz: float,
+        pc2_vx: float,
+        pc2_wz: float,
+        front_m: Optional[float],
+        reason: str,
+        force_flush: bool = False,
+    ) -> None:
+        if self._bb_file is None:
+            return
+        try:
+            if self._bb_file.tell() >= self.blackbox_max_bytes:
+                self._bb_file.close()
+                prev_path = f"{self.blackbox_csv_path}.prev"
+                try:
+                    os.replace(self.blackbox_csv_path, prev_path)
+                except OSError:
+                    pass
+                self._open_blackbox_file()
+                if self._bb_file is None:
+                    return
+            fm = -1.0 if front_m is None else float(front_m)
+            self._bb_file.write(
+                f"{ts_wall:.3f},{ox:.3f},{oy:.3f},{oyaw:.4f},{ovx:.3f},{owz:.3f},"
+                f"{raw_vx:.3f},{raw_wz:.3f},{app_vx:.3f},{app_wz:.3f},{pc2_vx:.3f},{pc2_wz:.3f},{fm:.3f},{reason}\n"
+            )
+            self._bb_rows_since_flush += 1
+            if force_flush or self._bb_rows_since_flush >= 10:
+                self._bb_file.flush()
+                self._bb_rows_since_flush = 0
+        except Exception:
+            pass
+
+    def _on_odom(self, msg: Odometry) -> None:
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        with self._lock:
+            self._odom_x = float(p.x)
+            self._odom_y = float(p.y)
+            self._odom_yaw = float(yaw)
+            self._odom_vx = float(msg.twist.twist.linear.x)
+            self._odom_wz = float(msg.twist.twist.angular.z)
 
     def _on_cmd_vel(self, msg: Twist) -> None:
         vx, vy, wz = float(msg.linear.x), float(msg.linear.y), float(msg.angular.z)
@@ -160,14 +283,21 @@ class G1CmdVelBridgeNode(Node):
 
     def _on_front_obstacle(self, msg: Float32) -> None:
         val = float(msg.data)
+        now = time.monotonic()
         with self._lock:
             if math.isfinite(val) and val > 0.0:
                 self._front_obstacle_m = val
                 if val < self.hard_brake_front_m:
                     self._front_close_streak += 1
-                else:
+                    if self._front_close_streak >= self.hard_brake_frames:
+                        self._hard_brake_latched_until = max(
+                            self._hard_brake_latched_until, now + self.hard_brake_latch_s
+                        )
+                elif val >= self.hard_brake_release_m:
                     self._front_close_streak = 0
+                    self._hard_brake_latched_until = 0.0
             else:
+                # Target may have entered <0.38m blind zone; preserve existing latch until timeout
                 self._front_obstacle_m = None
                 self._front_close_streak = 0
 
@@ -187,6 +317,14 @@ class G1CmdVelBridgeNode(Node):
                     self._pc2_last_rx_mono = now
                     self._pc2_connected = True
                     self._pc2_rc_override = bool(rep.get("rc_override", False))
+                    if "lowstate_ok" in rep:
+                        self._pc2_lowstate_ok = bool(rep["lowstate_ok"])
+                    if "block_reason" in rep and isinstance(rep["block_reason"], str):
+                        self._pc2_block_reason = rep["block_reason"]
+                    if "applied_vx" in rep:
+                        self._pc2_applied_vx = float(rep["applied_vx"])
+                    if "applied_wz" in rep:
+                        self._pc2_applied_wz = float(rep["applied_wz"])
                     if "rc_cancel_seq" in rep:
                         self._pc2_rc_cancel_seq = int(rep["rc_cancel_seq"])
                     if "rc_lock_seq" in rep:
@@ -215,6 +353,10 @@ class G1CmdVelBridgeNode(Node):
             return 0.0, 0.0, 0.0, "locomotion_locked"
         if self.mode == "live" and self._pc2_rc_override:
             return 0.0, 0.0, 0.0, "rc_override"
+        if self.mode == "live" and self._pc2_connected and not self._pc2_lowstate_ok:
+            return 0.0, 0.0, 0.0, "pc2_lowstate_stale"
+        if self.mode == "live" and self._pc2_connected and self._pc2_block_reason == "tilt_exceeded":
+            return 0.0, 0.0, 0.0, "tilt_exceeded"
         if (
             self.mode == "live"
             and not self._teleop_active
@@ -225,30 +367,52 @@ class G1CmdVelBridgeNode(Node):
         if (now - self._last_cmd_mono) > self.watchdog_timeout_s:
             return 0.0, 0.0, 0.0, "idle"
 
-        vx, vy, wz = self._raw_cmd
-        vx = max(self.min_vx, min(self.max_vx, vx))
-        vy = max(-self.max_vy, min(self.max_vy, vy)) if self.max_vy > 0.0 else 0.0
-        wz = max(-self.max_wz, min(self.max_wz, wz))
-
-        # Suppress tiny non-moving linear drift and lift valid slow commands above G1 biped gait deadband
-        if not self._teleop_active:
-            if abs(vx) < self.linear_deadband_cut:
-                vx = 0.0
-            elif 0.0 < abs(vx) < self.linear_deadband_lift:
-                vx = math.copysign(self.linear_deadband_lift, vx)
-
-        # Lift tiny pure-spin commands above G1 biped angular stepping deadband
-        if abs(vx) < 0.02 and abs(vy) < 0.02 and 0.04 < abs(wz) < self.spin_deadband_lift:
-            wz = math.copysign(self.spin_deadband_lift, wz)
+        # 1:1 transparent passthrough with clamping and minimal noise floor (no vx lifting or wz distortion)
+        raw_vx, raw_vy, raw_wz = self._raw_cmd
+        vx = max(self.min_vx, min(self.max_vx, raw_vx))
+        vy = max(-self.max_vy, min(self.max_vy, raw_vy)) if (self._teleop_active and self.max_vy > 0.0) else 0.0
+        wz = max(-self.max_wz, min(self.max_wz, raw_wz))
+        if abs(vx) < self.noise_deadband_vx:
+            vx = 0.0
+        if abs(wz) < self.noise_deadband_wz:
+            wz = 0.0
+        nav_pure_spin = (abs(vx) < 1e-4 and abs(vy) < 1e-4)
 
         reason = "ok"
+        brake_active = (
+            self._front_close_streak >= self.hard_brake_frames
+            or now < self._hard_brake_latched_until
+        )
+        if self.hard_brake_enabled and vx > 0.0:
+            if brake_active:
+                vx = 0.0
+                reason = "hard_brake_forward"
+            elif (
+                self._front_obstacle_m is not None
+                and self._front_obstacle_m < self.slowdown_front_m
+            ):
+                # Linearly taper forward speed as a human/obstacle enters [0.72m .. 1.25m]
+                span = max(0.10, self.slowdown_front_m - self.hard_brake_front_m)
+                ratio = max(0.0, min(1.0, (self._front_obstacle_m - self.hard_brake_front_m) / span))
+                scale = 0.35 + 0.65 * ratio
+                vx = vx * scale
+                reason = "slowdown_forward"
+
+        # Optional rightward/leftward gait-crab trim ONLY during forward autonomous walking (zero when stationary/spinning/teleop)
+        if not self._teleop_active and vx > 0.0 and abs(self.forward_vy_trim_ratio) > 1e-4:
+            vy_cap = min(self.max_vy, 0.08)
+            vy = max(-vy_cap, min(vy_cap, vx * self.forward_vy_trim_ratio))
+
+        # Pure in-place spin deadband lift ONLY when Nav2 itself commanded a pure spin (vx == 0 before brake),
+        # so RPP rotate-to-heading never stalls below G1's ~0.12 rad/s stepping deadband without ever amplifying
+        # tiny forward steering trims during a hard_brake latch!
         if (
-            self.hard_brake_enabled
-            and vx > 0.0
-            and self._front_close_streak >= self.hard_brake_frames
+            self.spin_min_gait_rps > 0.0
+            and nav_pure_spin
+            and abs(wz) >= self.noise_deadband_wz
+            and abs(wz) < self.spin_min_gait_rps
         ):
-            vx = 0.0
-            reason = "hard_brake_forward"
+            wz = math.copysign(min(self.max_wz, self.spin_min_gait_rps), wz)
 
         return vx, vy, wz, reason
 
@@ -256,10 +420,27 @@ class G1CmdVelBridgeNode(Node):
         now = time.monotonic()
         with self._lock:
             self._poll_pc2_replies(now)
+            raw_vx, raw_vy, raw_wz = self._raw_cmd
             vx, vy, wz, reason = self._filter_velocity(now)
-            if reason != self._last_reason:
-                self.get_logger().info(f"G1 cmd_vel gate -> {reason}")
+            self._last_applied_cmd = (vx, vy, wz)
+            reason_changed = reason != self._last_reason
+            if reason_changed:
+                self.get_logger().info(
+                    f"G1 cmd_vel gate -> {reason} (raw=({raw_vx:.3f},{raw_wz:.3f}) applied=({vx:.3f},{wz:.3f}))"
+                )
                 self._last_reason = reason
+            elif (
+                reason == "ok"
+                and (abs(raw_vx) >= 0.02 or abs(raw_wz) >= 0.02)
+                and abs(vx) < 1e-4
+                and abs(vy) < 1e-4
+                and abs(wz) < 1e-4
+                and (now - self._last_zeroed_warn_mono) >= 1.0
+            ):
+                self._last_zeroed_warn_mono = now
+                self.get_logger().warn(
+                    f"G1 cmd_vel deadband zeroed: raw=({raw_vx:.3f},{raw_wz:.3f}) -> applied=(0.000,0.000)"
+                )
             self._seq += 1
             seq = self._seq
             enable = self._enable_locomotion and not self._estop
@@ -268,6 +449,39 @@ class G1CmdVelBridgeNode(Node):
             gid = self._gesture_id if allow_g else -1
             gname = self._gesture_name if allow_g else ""
             gseq = self._gesture_seq if (gid >= 0 or gname) else 0
+            ox, oy, oyaw = self._odom_x, self._odom_y, self._odom_yaw
+            ovx, owz = self._odom_vx, self._odom_wz
+            pc2_vx = self._pc2_applied_vx if self.mode == "live" else vx
+            pc2_wz = self._pc2_applied_wz if self.mode == "live" else wz
+            front_m = self._front_obstacle_m
+
+        # 10Hz flight recorder (every 2nd tick or on any reason change) while active/moving
+        active_for_bb = (
+            reason_changed
+            or reason not in ("idle", "locomotion_locked")
+            or abs(raw_vx) > 1e-4
+            or abs(raw_wz) > 1e-4
+            or abs(ovx) > 0.02
+            or abs(owz) > 0.02
+        )
+        if active_for_bb and (reason_changed or (seq % 2 == 0)):
+            self._write_blackbox_row(
+                time.time(),
+                ox,
+                oy,
+                oyaw,
+                ovx,
+                owz,
+                raw_vx,
+                raw_wz,
+                vx,
+                wz,
+                pc2_vx,
+                pc2_wz,
+                front_m,
+                reason,
+                force_flush=reason_changed,
+            )
 
         out = Twist()
         out.linear.x = vx
@@ -307,6 +521,17 @@ class G1CmdVelBridgeNode(Node):
                 "hard_brake_enabled": self.hard_brake_enabled,
                 "front_obstacle_m": self._front_obstacle_m,
                 "pc2_connected": self._pc2_connected,
+                "pc2_lowstate_ok": self._pc2_lowstate_ok,
+                "pc2_block_reason": self._pc2_block_reason,
+                "raw_vx": round(self._raw_cmd[0], 4),
+                "raw_wz": round(self._raw_cmd[2], 4),
+                "applied_vx": round(self._last_applied_cmd[0], 4),
+                "applied_vy": round(self._last_applied_cmd[1], 4),
+                "applied_wz": round(self._last_applied_cmd[2], 4),
+                "forward_vy_trim_ratio": round(self.forward_vy_trim_ratio, 4),
+                "pc2_applied_vx": round(self._pc2_applied_vx, 4),
+                "pc2_applied_wz": round(self._pc2_applied_wz, 4),
+                "hard_brake_latched": time.monotonic() < self._hard_brake_latched_until,
                 "rc_override": self._pc2_rc_override,
                 "rc_cancel_seq": self._pc2_rc_cancel_seq,
                 "rc_lock_seq": self._pc2_rc_lock_seq,
@@ -321,6 +546,13 @@ class G1CmdVelBridgeNode(Node):
         self._status_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
 
     def destroy_node(self) -> bool:
+        if self._bb_file is not None:
+            try:
+                self._bb_file.flush()
+                self._bb_file.close()
+            except Exception:
+                pass
+            self._bb_file = None
         if self._sock is not None:
             try:
                 stop_pkt = json.dumps({"seq": self._seq + 1, "vx": 0.0, "vy": 0.0, "wz": 0.0, "enable": False, "estop": True}).encode("utf-8")

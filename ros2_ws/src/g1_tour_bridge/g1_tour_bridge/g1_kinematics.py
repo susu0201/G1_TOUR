@@ -77,7 +77,7 @@ def livox_points_to_base_obstacles(
     max_height_m: float = 1.65,
     min_range_m: float = 0.38,
     max_range_m: float = 10.0,
-    max_points: int = 2400,
+    max_points: int = 3200,
 ) -> Tuple[np.ndarray, Optional[float]]:
     """Transform MID-360 points into gravity-leveled ground-referenced base_link frame.
 
@@ -96,16 +96,16 @@ def livox_points_to_base_obstacles(
     if map_livox is not None:
         m = np.asarray(map_livox, dtype=np.float64)
         p_map = pts @ m[:3, :3].T + m[:3, 3]
-        bx, by, _bz, _br, _bp, byaw = map_pelvis_from_map_livox(m, waist_q=waist_q)
-        a, b, c = AS2_GROUND_PLANE
-        z_floor = a * p_map[:, 0] + b * p_map[:, 1] + c
+        bx, by, bz, _br, _bp, byaw = map_pelvis_from_map_livox(m, waist_q=waist_q)
+        # Local ground height from live pelvis pose (invariant across 1801 / corridor / 1814 SLAM Z-drift)
+        z_floor_local = bz - PELVIS_GROUND_Z_M
         dx = p_map[:, 0] - bx
         dy = p_map[:, 1] - by
         cy, sy = math.cos(byaw), math.sin(byaw)
         base = np.empty((len(pts), 3), dtype=np.float32)
         base[:, 0] = (dx * cy + dy * sy).astype(np.float32)
         base[:, 1] = (-dx * sy + dy * cy).astype(np.float32)
-        base[:, 2] = (p_map[:, 2] - z_floor).astype(np.float32)
+        base[:, 2] = (p_map[:, 2] - z_floor_local).astype(np.float32)
     else:
         t_pl = T_PELVIS_LIVOX_NOMINAL if tuple(waist_q) == (0.0, 0.0, 0.0) else pelvis_from_livox(waist_q)
         r_pl = t_pl[:3, :3].astype(np.float32)
@@ -130,21 +130,72 @@ def livox_points_to_base_obstacles(
     )
     obs = base[keep]
 
-    # Forward corridor clearance for telemetry & optional ultra-close brake
+    # Forward corridor clearance for telemetry, progressive slowdown (1.25m), and human-safe hard brake (0.72m).
     front_m: Optional[float] = None
-    if len(obs) >= 8:
+    if len(obs) >= 5:
         fwd = (
-            (obs[:, 0] >= 0.34)
-            & (obs[:, 0] <= 2.20)
-            & (np.abs(obs[:, 1]) <= 0.32)
+            (obs[:, 0] >= 0.38)
+            & (obs[:, 0] <= 2.50)
+            & (np.abs(obs[:, 1]) <= 0.38)
             & (obs[:, 2] >= 0.24)
-            & (obs[:, 2] <= 1.55)
+            & (obs[:, 2] <= 1.65)
         )
         xs = obs[fwd, 0]
-        if len(xs) >= 8:
+        if len(xs) >= 5:
             front_m = round(float(np.percentile(xs, 10)), 3)
 
     if len(obs) > max_points:
         step = max(1, len(obs) // max_points)
         obs = obs[::step][:max_points]
     return np.ascontiguousarray(obs, dtype=np.float32), front_m
+
+
+def obstacles_to_laserscan_ranges(
+    obs_base: np.ndarray,
+    *,
+    num_beams: int = 720,
+    min_range_m: float = 0.38,
+    max_range_m: float = 10.0,
+    depth_bin_m: float = 0.14,
+    min_support_pts: int = 2,
+) -> np.ndarray:
+    """Project gravity-leveled 3D obstacle points [0.24..1.65m] into a denoised 360-deg 2D LaserScan.
+
+    - Uses 3x3 polar neighborhood voting (beam +/-1, depth_bin +/-1) to strip isolated single-point
+      LiDAR fly-points/speckles while preserving every real obstacle (legs, chairs, tables, walls).
+    - Fills obstacle-free beams with +inf so Nav2 ObstacleLayer (inf_is_valid=true) clears dynamic
+      ghosts across the entire open sector in a single frame.
+    """
+    ranges = np.full(num_beams, np.inf, dtype=np.float32)
+    if obs_base is None or len(obs_base) == 0:
+        return ranges
+
+    xy = np.asarray(obs_base[:, :2], dtype=np.float32)
+    r = np.hypot(xy[:, 0], xy[:, 1])
+    valid = np.isfinite(r) & (r >= float(min_range_m)) & (r < float(max_range_m))
+    if not np.any(valid):
+        return ranges
+
+    xy = xy[valid]
+    r = r[valid]
+    ang = np.arctan2(xy[:, 1], xy[:, 0])  # [-pi, pi]
+    beam_f = (ang + math.pi) * (float(num_beams) / math.tau)
+    beams = np.floor(beam_f).astype(np.int32) % num_beams
+
+    if min_support_pts > 1:
+        n_dbins = max(4, int(math.ceil(float(max_range_m) / max(0.05, float(depth_bin_m)))) + 1)
+        dbins = np.clip(np.floor(r / float(depth_bin_m)).astype(np.int32), 0, n_dbins - 1)
+        counts = np.zeros((num_beams, n_dbins), dtype=np.int32)
+        np.add.at(counts, (beams, dbins), 1)
+        # Sum 3x3 neighborhood (circular in beam, clamped in depth)
+        c_beam = counts + np.roll(counts, 1, axis=0) + np.roll(counts, -1, axis=0)
+        padded = np.pad(c_beam, ((0, 0), (1, 1)), mode="constant", constant_values=0)
+        nbr = padded[:, :-2] + padded[:, 1:-1] + padded[:, 2:]
+        keep = nbr[beams, dbins] >= int(min_support_pts)
+        if not np.any(keep):
+            return ranges
+        beams = beams[keep]
+        r = r[keep]
+
+    np.minimum.at(ranges, beams, r)
+    return ranges

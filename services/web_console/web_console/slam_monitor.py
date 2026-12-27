@@ -3303,7 +3303,14 @@ class SlamMonitor:
     ) -> Dict[str, Any]:
         norm_mode = "pose" if str(mode or "").strip().lower() == "pose" else "global"
         official = self._session_engine == 'official'
-        if self._ros_attached and not official and self._expected_odom() != 'prior_reloc':
+        has_live_localizer = bool(
+            self._ros_attached
+            and (
+                (self._trigger_reloc_pub is not None and self._trigger_reloc_pub.get_subscription_count() > 0)
+                or (self._initialpose_pub is not None and self._initialpose_pub.get_subscription_count() > 0)
+            )
+        )
+        if self._ros_attached and not official and not has_live_localizer and self._expected_odom() != 'prior_reloc':
             return {'success': False, 'message': '请先选择引擎、加载地图并启动定位'}
         if self._ros_attached and (self._mapping_active or (official and norm_mode == 'pose')):
             return {'success': False, 'message': '当前模式不支持此重定位请求'}
@@ -3360,13 +3367,13 @@ class SlamMonitor:
         prior_error = ""
         with self._lock:
             prior_path = self._active_prior_map_path
-        if not official and prior_path and self._ros_attached:
+        if not official and (prior_path or has_live_localizer) and self._ros_attached:
             pub = self._trigger_reloc_pub
             if pub is not None:
                 try:
                     # FAST-LIO-only mapping/odom does not subscribe to this topic. Discover the
                     # actual prior_reloc subscription, not just the parent launch process.
-                    if pub.get_subscription_count() == 0:
+                    if pub.get_subscription_count() == 0 and prior_path:
                         started = self.engine_manager.ensure_started(
                             "fast_lio", ros_attached=True, enable_prior_reloc=True, prior_map_path=prior_path,
                         )
@@ -3379,7 +3386,8 @@ class SlamMonitor:
                         raise RuntimeError("prior_reloc 节点尚未就绪，请稍后重试")
                     from std_msgs.msg import String as RosString  # type: ignore
 
-                    self._publish_prior_map_path(prior_path)
+                    if prior_path:
+                        self._publish_prior_map_path(prior_path)
                     pub.publish(RosString(data="global"))
                     prior_triggered = True
                 except Exception as exc:

@@ -12,6 +12,7 @@ Automatically accepts reconnections from 5090 without restarting PC2.
 from __future__ import annotations
 
 import math
+import os
 import queue
 import socket
 import struct
@@ -36,6 +37,8 @@ class SensorStreamer:
         self.port = port
         self._lock = threading.Lock()
         self._client: Optional[socket.socket] = None
+        self._client_stride: int = 3
+        self._forced_stride: int = int(os.environ.get("G1_LIDAR_STRIDE", "0") or "0")
         self._imu: List[Tuple[int, float, float, float, float, float, float]] = []
         self._odom: Optional[Tuple[int, float, float, float]] = None
         self._first_ns: Optional[int] = None
@@ -83,7 +86,10 @@ class SensorStreamer:
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
                 conn.settimeout(5.0)
-                print(f"[g1_pc2_sensor_stream] 5090 client connected from {addr}", flush=True)
+                peer_ip = str(addr[0]) if addr else ""
+                is_local = peer_ip in ("127.0.0.1", "::1")
+                stride = self._forced_stride if self._forced_stride >= 1 else (1 if is_local else 3)
+                print(f"[g1_pc2_sensor_stream] client connected from {addr} (stride={stride})", flush=True)
                 with self._lock:
                     if self._client is not None:
                         try:
@@ -91,6 +97,7 @@ class SensorStreamer:
                         except Exception:
                             pass
                     self._client = conn
+                    self._client_stride = stride
                     self._first_ns = None
                     self._prev_ns = 0
                     self._seq = 0
@@ -156,7 +163,8 @@ class SensorStreamer:
             if self._first_ns is None:
                 self._first_ns = st
             offset = (st - self._first_ns) * 1e-9
-            pkt = table[self._seq % 3 :: 3]
+            stride = max(1, int(self._client_stride))
+            pkt = table[self._seq % stride :: stride] if stride > 1 else table
             pts = np.stack([pkt[k] for k in names], axis=1)
             if not np.isfinite(pts).all():
                 return

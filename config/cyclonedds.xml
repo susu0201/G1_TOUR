@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!--
-  Local development CycloneDDS config.
-  Explicitly binds loopback (lo) under network_mode=host so DDS discovery never
-  leaks onto tailscale0 (100.90.71.125) or collides with other LAN robots.
-  For real Lingxi X2 LAN integration, set CYCLONEDDS_CONFIG=cyclonedds_lan.xml.
+  Local loopback-only CycloneDDS config (host-network safe for Nav2 15+ nodes).
+  Explicitly binds loopback (lo) with unicast peer 127.0.0.1 and MaxAutoParticipantIndex=64
+  so DDS discovery never leaks onto LAN/Wi-Fi and never exhausts default 10-participant limit.
 -->
 <CycloneDDS xmlns="https://cdds.io/config"
             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -11,9 +10,16 @@
   <Domain id="any">
     <General>
       <Interfaces>
-        <NetworkInterface name="lo" priority="default" multicast="default" />
+        <NetworkInterface name="lo" priority="default" multicast="false" />
       </Interfaces>
-      <AllowMulticast>default</AllowMulticast>
+      <AllowMulticast>false</AllowMulticast>
     </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>64</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer address="127.0.0.1" />
+      </Peers>
+    </Discovery>
   </Domain>
 </CycloneDDS>

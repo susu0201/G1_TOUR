@@ -30,9 +30,9 @@ build_all() {
 }
 
 stop_all() {
-  pkill -f "$DIR/g1_pc2_vel_bridge" 2>/dev/null || true
-  pkill -f "$DIR/g1_pc2_sensor_stream.py" 2>/dev/null || true
-  pkill -f "$DIR/g1_pc2_media_bridge.py" 2>/dev/null || true
+  pkill -f '[g]1_pc2_vel_bridge' 2>/dev/null || true
+  pkill -f '[g]1_pc2_sensor_stream\.py' 2>/dev/null || true
+  pkill -f '[g]1_pc2_media_bridge\.py' 2>/dev/null || true
   echo "[pc2] Stopped g1_pc2_vel_bridge, g1_pc2_sensor_stream & g1_pc2_media_bridge."
 }
 
@@ -46,7 +46,7 @@ start_all() {
   pkill -f "/home/unitree/lab_guide/audio_bridge" 2>/dev/null || true
   stop_all
   sleep 0.8
-  if [ ! -x "$DIR/g1_pc2_vel_bridge" ] || [ ! -x "$DIR/g1_enable_lidar" ]; then
+  if [ ! -x "$DIR/g1_pc2_vel_bridge" ] || [ "$DIR/g1_pc2_vel_bridge.cpp" -nt "$DIR/g1_pc2_vel_bridge" ] || [ ! -x "$DIR/g1_enable_lidar" ]; then
     build_all
   fi
   if [ -x "$DIR/g1_enable_lidar" ]; then

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Unified launcher for Unitree G1 Tour Guide Console + ROS 2 Humble Nav2 Stack on 5090.
 # Usage:
-#   ./scripts/g1_console.sh start [sim|live|standalone]
+#   ./scripts/g1_console.sh start [sim|live|gateway|standalone]
 #   ./scripts/g1_console.sh stop
 #   ./scripts/g1_console.sh status
 #   ./scripts/g1_console.sh logs
@@ -29,6 +29,7 @@ ensure_container() {
         --shm-size 4g \
         --gpus all \
         -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
+        -e CYCLONEDDS_URI="file://${ROOT}/config/cyclonedds.xml" \
         -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-21}" \
         -e DISPLAY="${DISPLAY:-:0}" \
         -e QT_X11_NO_MITSHM=1 \
@@ -56,6 +57,7 @@ stop_processes() {
   if docker ps --filter "name=^/${CONTAINER}$" --format '{{.Names}}' | grep -qx "${CONTAINER}"; then
     docker exec "${CONTAINER}" bash -lc "
       pkill -f '[w]eb_console.flask_app' 2>/dev/null || true
+      pkill -f '[w]eb_console.server_gateway' 2>/dev/null || true
       pkill -f '[g]1_nav_stack.launch.py' 2>/dev/null || true
       pkill -f '[g]1_as2_localizer' 2>/dev/null || true
       pkill -f '[g]1_cmd_vel_bridge' 2>/dev/null || true
@@ -83,13 +85,44 @@ case "${cmd}" in
     rm -f "${ROOT}/logs/nav2_health.json"
 
     bridge_mode="ros2"
-    if [ "${mode}" = "standalone" ]; then
+    if [ "${mode}" = "gateway" ]; then
+      echo "[g1_console] Starting 5090 Web Gateway -> PC2 onboard console (http://${PC2_HOST}:8090)..."
+      docker exec -d "${CONTAINER}" bash -lc \
+        "source /opt/ros/humble/setup.bash && \
+         cd '${ROOT}' && \
+         export AGIBOT_PROJECT_ROOT='${ROOT}' \
+                AGIBOT_TOUR_GUIDE_ROOT='${ROOT}' \
+                GATEWAY_HOST='0.0.0.0' \
+                GATEWAY_PORT='${PORT}' \
+                ROBOT_CONSOLE_URL='http://${PC2_HOST}:8090' \
+                ROBOT_CONSOLE_PORT='8090' \
+                BRAIN_SERVER_URL='http://127.0.0.1:8100' \
+                SPEECH_SERVER_URL='http://127.0.0.1:8115' \
+                SPEECH_SERVICE_URL='http://127.0.0.1:8115' \
+                CONSOLE_BRIDGE_MODE='standalone' \
+                ROBOT_TYPE='g1' \
+                PYTHONPATH='${ROOT}/services:${ROOT}/services/web_console:${ROOT}/ros2_ws/src/agibot_x2_hal:${ROOT}/ros2_ws/src/tour_guide_fsm:${ROOT}/ros2_ws/src/tour_guide_bringup:'\"\${PYTHONPATH:-}\" && \
+         exec python3 -u -m web_console.server_gateway > '${CONSOLE_LOG}' 2>&1"
+
+      for _ in $(seq 1 30); do
+        if curl --noproxy '*' -sf "http://127.0.0.1:${PORT}/api/gateway/info" >/dev/null 2>&1; then
+          echo "[g1_console] Gateway READY: http://127.0.0.1:${PORT}/ -> PC2 http://${PC2_HOST}:8090"
+          exit 0
+        fi
+        sleep 0.4
+      done
+      echo "[g1_console] Gateway startup timed out; tailing logs:" >&2
+      tail -n 30 "${CONSOLE_LOG}" >&2 || true
+      exit 1
+    elif [ "${mode}" = "standalone" ]; then
       bridge_mode="standalone"
     else
       echo "[g1_console] Launching G1 Nav2 Stack (mode=${mode}, pc2=${PC2_HOST}, enable_locomotion=false)..."
       docker exec -d "${CONTAINER}" bash -lc \
         "source /opt/ros/humble/setup.bash && \
          source '${ROOT}/ros2_ws/install/setup.bash' && \
+         export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
+                CYCLONEDDS_URI='file://${ROOT}/config/cyclonedds.xml' && \
          exec ros2 launch g1_tour_bridge g1_nav_stack.launch.py \
            mode:='${mode}' \
            pc2_host:='${PC2_HOST}' \
@@ -112,6 +145,8 @@ case "${cmd}" in
        cd '${ROOT}' && \
        export AGIBOT_PROJECT_ROOT='${ROOT}' \
               AGIBOT_TOUR_GUIDE_ROOT='${ROOT}' \
+              RMW_IMPLEMENTATION='rmw_cyclonedds_cpp' \
+              CYCLONEDDS_URI='file://${ROOT}/config/cyclonedds.xml' \
               CONSOLE_PORT='${PORT}' \
               CONSOLE_BRIDGE_MODE='${bridge_mode}' \
               X2_NAV_BACKEND='nav2' \

@@ -44,6 +44,7 @@ using unitree::robot::g1::LocoClient;
 
 constexpr int kDefaultPort = 19520;
 constexpr double kWatchdogSec = 0.80;
+constexpr double kLowStateTimeoutSec = 1.00;
 constexpr double kRcCooldownSec = 2.00;
 constexpr double kMaxTiltRad = 0.21;  // ~12 degrees
 constexpr float kMaxVx = 0.40f;
@@ -122,7 +123,7 @@ bool decode_rc_active(const std::array<uint8_t, 40>& raw) {
   for (int pos = 4; pos <= 20; pos += 4) {
     float axis = 0.0f;
     std::memcpy(&axis, raw.data() + pos, sizeof(axis));
-    if (!std::isfinite(axis) || std::fabs(axis) > 0.01f) return true;
+    if (!std::isfinite(axis) || std::fabs(axis) > 0.05f) return true;
   }
   return false;
 }
@@ -222,8 +223,8 @@ int main(int argc, char** argv) {
       [&st, &handle_rc_buttons_locked](const void* ptr) {
         const auto& m = *static_cast<const WirelessController*>(ptr);
         const uint16_t btns = static_cast<uint16_t>(m.keys());
-        const bool active = btns != 0 || std::fabs(m.lx()) > 0.01f || std::fabs(m.ly()) > 0.01f ||
-                            std::fabs(m.rx()) > 0.01f || std::fabs(m.ry()) > 0.01f;
+        const bool active = btns != 0 || std::fabs(m.lx()) > 0.05f || std::fabs(m.ly()) > 0.05f ||
+                            std::fabs(m.rx()) > 0.05f || std::fabs(m.ry()) > 0.05f;
         const double now = steady_sec();
         std::lock_guard<std::mutex> lk(st.mx);
         if (active) {
@@ -396,6 +397,7 @@ int main(int argc, char** argv) {
 
     bool rc_override = false;
     bool watchdog_ok = false;
+    bool lowstate_ok = false;
     bool tilt_ok = true;
     bool enable = false;
     bool estop = true;
@@ -408,8 +410,9 @@ int main(int argc, char** argv) {
       std::lock_guard<std::mutex> lk(st.mx);
       rc_override = st.rc_raw_active || (now < st.rc_override_until);
       watchdog_ok = (st.last_cmd_t > 0.0) && ((now - st.last_cmd_t) <= kWatchdogSec);
+      lowstate_ok = (st.last_low_t > 0.0) && ((now - st.last_low_t) <= kLowStateTimeoutSec);
       tilt_deg = st.tilt_rad * 180.0 / M_PI;
-      tilt_ok = (st.tilt_rad <= kMaxTiltRad);
+      tilt_ok = lowstate_ok && (st.tilt_rad <= kMaxTiltRad);
       enable = st.cmd_enable;
       estop = st.cmd_estop;
       vx = std::clamp(static_cast<float>(st.cmd_vx), kMinVx, kMaxVx);
@@ -419,14 +422,28 @@ int main(int argc, char** argv) {
       peer = st.peer_addr;
     }
 
-    const bool allow_drive = (!rc_override) && (!estop) && enable && watchdog_ok && tilt_ok;
+    const char* block_reason = "ok";
+    if (rc_override) {
+      block_reason = "rc_override";
+    } else if (estop) {
+      block_reason = "estop";
+    } else if (!enable) {
+      block_reason = "locomotion_locked";
+    } else if (!watchdog_ok) {
+      block_reason = "watchdog_timeout";
+    } else if (!lowstate_ok) {
+      block_reason = "lowstate_stale";
+    } else if (!tilt_ok) {
+      block_reason = "tilt_exceeded";
+    }
+
+    const bool allow_drive = (!rc_override) && (!estop) && enable && watchdog_ok && lowstate_ok && tilt_ok;
     const bool nonzero = (std::fabs(vx) > 0.005f || std::fabs(vy) > 0.005f || std::fabs(wz) > 0.005f);
 
-    float applied_vx = 0.0f, applied_vy = 0.0f, applied_wz = 0.0f;
+    float applied_vx = 0.0f, applied_wz = 0.0f;
     if (allow_drive && nonzero) {
       loco.SetVelocity(vx, vy, wz, 0.25f);
       applied_vx = vx;
-      applied_vy = vy;
       applied_wz = wz;
       was_driving = true;
     } else if (was_driving) {
@@ -449,13 +466,15 @@ int main(int argc, char** argv) {
         bat_v = st.battery_voltage;
         temp_c = st.chassis_temp_c;
       }
-      char rep[448];
+      char rep[512];
       int rlen = std::snprintf(
           rep, sizeof(rep),
-          "{\"rc_override\":%s,\"rc_cancel_seq\":%d,\"rc_lock_seq\":%d,\"tilt_deg\":%.2f,\"watchdog_ok\":%s,"
+          "{\"rc_override\":%s,\"rc_cancel_seq\":%d,\"rc_lock_seq\":%d,\"tilt_deg\":%.2f,"
+          "\"watchdog_ok\":%s,\"lowstate_ok\":%s,\"block_reason\":\"%s\","
           "\"applied_vx\":%.3f,\"applied_wz\":%.3f,\"gesture_seq\":%d,\"gesture_ret\":%d,"
           "\"battery_pct\":%.1f,\"battery_voltage\":%.2f,\"chassis_temp_c\":%.1f}",
-          rc_override ? "true" : "false", rc_cseq, rc_lseq, tilt_deg, watchdog_ok ? "true" : "false",
+          rc_override ? "true" : "false", rc_cseq, rc_lseq, tilt_deg,
+          watchdog_ok ? "true" : "false", lowstate_ok ? "true" : "false", block_reason,
           applied_vx, applied_wz, gseq_done, gret, bat_pct, bat_v, temp_c);
       if (rlen > 0) {
         ::sendto(sock, rep, static_cast<size_t>(rlen), MSG_DONTWAIT,
