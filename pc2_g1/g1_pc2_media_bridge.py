@@ -491,7 +491,7 @@ class G1MediaBridge:
                     "attach_recent_frames": "auto",
                     "enable_tts": "true",
                 },
-                timeout_s=60.0,
+                timeout_s=25.0,
             )
             dt = time.monotonic() - t0
             self._utterances_sent += 1
@@ -590,7 +590,7 @@ class G1MediaBridge:
                     utterance.append(frame)
                     voice_frames += int(voiced)
                     quiet_frames = 0 if voiced else quiet_frames + 1
-                    if quiet_frames >= 28 or len(utterance) >= 750:
+                    if quiet_frames >= 28 or len(utterance) >= 350:
                         if voice_frames >= 12:
                             pcm_copy = b"".join(utterance)
                             avg_rms = audioop.rms(pcm_copy, 2)
@@ -611,10 +611,58 @@ class G1MediaBridge:
         finally:
             sock.close()
 
+    @staticmethod
+    def _discover_rgb_device(preferred: str = "") -> str:
+        """Auto-discover the D435i V4L2 YUYV RGB capture node (survives USB re-enumeration shifts)."""
+        import fcntl
+        import glob
+        import struct
+
+        vidioc_enum_fmt = 0xC0405602
+        candidates = []
+        if preferred and os.path.exists(preferred):
+            candidates.append(preferred)
+        video_nodes = sorted(
+            glob.glob("/dev/video*"),
+            key=lambda p: int("".join(ch for ch in os.path.basename(p) if ch.isdigit()) or "999"),
+        )
+        for p in video_nodes:
+            if p not in candidates:
+                candidates.append(p)
+
+        def _supports_yuyv(path: str) -> bool:
+            fd = None
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+                for idx in range(16):
+                    buf = bytearray(64)
+                    struct.pack_into("II", buf, 0, idx, 1)  # V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
+                    try:
+                        fcntl.ioctl(fd, vidioc_enum_fmt, buf)
+                    except OSError:
+                        break
+                    if bytes(buf[44:48]) == b"YUYV":
+                        return True
+            except OSError:
+                return False
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            return False
+
+        for p in candidates:
+            if _supports_yuyv(p):
+                return p
+        return preferred or "/dev/video4"
+
     def _camera_loop(self) -> None:
         import cv2
 
-        cam_dev = os.environ.get("G1_RGB_VIDEO_DEV", "/dev/video5")
+        pref_dev = os.environ.get("G1_RGB_VIDEO_DEV", "").strip()
+        cam_dev = self._discover_rgb_device(pref_dev)
         print(f"[g1_pc2_media_bridge] D435i RGB pusher ({cam_dev}) -> {self.console_url}/api/vision/frame", flush=True)
         cap = None
         fallback_cam = None
@@ -626,6 +674,10 @@ class G1MediaBridge:
                     if cap is None or not cap.isOpened():
                         if cap is not None:
                             cap.release()
+                        new_dev = self._discover_rgb_device(pref_dev)
+                        if new_dev != cam_dev:
+                            print(f"[g1_pc2_media_bridge] D435i RGB device switched {cam_dev} -> {new_dev}", flush=True)
+                            cam_dev = new_dev
                         cap = cv2.VideoCapture(cam_dev, cv2.CAP_V4L2)
                         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"YUYV"))
                         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -643,16 +695,13 @@ class G1MediaBridge:
                         if ok:
                             jpeg_bytes = enc.tobytes()
                     else:
+                        # Cleanly reopen V4L2 /dev/video5 instead of invoking Unitree camera_bridge SDK
+                        # (camera_bridge tries to claim the whole D435i and conflicts with /dev/video0 depth stream)
                         if cap is not None:
                             cap.release()
                             cap = None
-                        # Fallback to Unitree camera_bridge if V4L2 node changes
-                        if str(self.lab_guide_dir) not in sys.path:
-                            sys.path.insert(0, str(self.lab_guide_dir))
-                        from camera import Camera  # type: ignore
-                        if fallback_cam is None:
-                            fallback_cam = Camera(self.lab_guide_dir)
-                        jpeg_bytes, _ = fallback_cam.capture()
+                        time.sleep(0.5)
+                        continue
 
                     if jpeg_bytes:
                         b64 = base64.b64encode(jpeg_bytes).decode("ascii")

@@ -46,7 +46,7 @@ start_all() {
   pkill -f "/home/unitree/lab_guide/audio_bridge" 2>/dev/null || true
   stop_all
   sleep 0.8
-  if [ ! -x "$DIR/g1_pc2_vel_bridge" ] || [ "$DIR/g1_pc2_vel_bridge.cpp" -nt "$DIR/g1_pc2_vel_bridge" ] || [ ! -x "$DIR/g1_enable_lidar" ]; then
+  if [ ! -x "$DIR/g1_pc2_vel_bridge" ] || [ "$DIR/g1_pc2_vel_bridge.cpp" -nt "$DIR/g1_pc2_vel_bridge" ] || [ ! -x "$DIR/g1_enable_lidar" ] || [ "$DIR/g1_enable_lidar.cpp" -nt "$DIR/g1_enable_lidar" ]; then
     build_all
   fi
   if [ -x "$DIR/g1_enable_lidar" ]; then

@@ -223,15 +223,30 @@ def resolve_room_or_poi_intent(query_text: str, scene_graph: Any = None) -> Opti
 
     devices = getattr(scene_graph, "devices", None)
     if isinstance(devices, dict) and devices:
+        # Score ALL devices globally (never early-return on dict order) so longer/more specific names
+        # like "无人机测试场地" always beat short generic aliases like "无人机".
+        best_sub: Optional[Tuple[Tuple[int, int, int], str, str]] = None
         for pid, dev in devices.items():
+            rid = str(getattr(dev, "room_id", "") or "").strip()
+            if not rid:
+                continue
             dname = str(getattr(dev, "name", "") or "").strip().lower()
             aliases = [str(a or "").strip().lower() for a in (getattr(dev, "aliases", None) or [])]
-            if (len(dname) >= 2 and dname in q_low) or any(len(al) >= 2 and al in q_low for al in aliases):
-                rid = str(getattr(dev, "room_id", "") or "").strip()
-                if rid:
-                    return ToolCall(name="navigate_to_room", arguments={"room_id": rid, "poi_id": str(pid)})
+            cand_score: Optional[Tuple[int, int, int]] = None
+            if len(dname) >= 2 and dname in q_low:
+                cand_score = (2, len(dname), len(dname))
+            else:
+                hit_lens = [len(al) for al in aliases if len(al) >= 2 and al in q_low]
+                if hit_lens:
+                    max_al = max(hit_lens)
+                    # Tie-break by character overlap with full canonical device name
+                    overlap = sum(1 for ch in set(dname) if ch.strip() and ch in q_low)
+                    cand_score = (1, max_al, overlap)
+            if cand_score is not None and (best_sub is None or cand_score > best_sub[0]):
+                best_sub = (cand_score, rid, str(pid))
 
         fuzzy_fn = getattr(scene_graph, "fuzzy_match_devices", None)
+        best_fuzzy: Optional[Tuple[float, str, str]] = None
         if callable(fuzzy_fn):
             matches = fuzzy_fn(q_norm, top_k=1)
             if matches:
@@ -250,9 +265,23 @@ def resolve_room_or_poi_intent(query_text: str, scene_graph: Any = None) -> Opti
                 # Do not override open-vocab color+object queries (e.g. "蓝色机械臂") if device hay lacks that color
                 m_col = re.search(r"([红黄蓝绿白黑灰棕橙紫]色?)", q_low)
                 color_conflict = bool(m_col and hay and m_col.group(1)[0] not in hay)
-                # Avoid overriding vague queries like "robot" with an arbitrary non-matching device.
                 if not color_conflict and score >= 0.60 and rid and pid:
-                    return ToolCall(name="navigate_to_room", arguments={"room_id": rid, "poi_id": pid})
+                    best_fuzzy = (score, rid, pid)
+
+        if best_sub is not None:
+            # If substring hit was ONLY a short generic alias (<=3 chars) while fuzzy match strongly prefers
+            # another specific device (e.g. "无人机测试场景" -> "无人机测试场地"), honor the specific fuzzy match.
+            if (
+                best_fuzzy is not None
+                and best_sub[0][0] == 1
+                and best_sub[0][1] <= 3
+                and best_fuzzy[2] != best_sub[2]
+                and best_fuzzy[0] >= 0.68
+            ):
+                return ToolCall(name="navigate_to_room", arguments={"room_id": best_fuzzy[1], "poi_id": best_fuzzy[2]})
+            return ToolCall(name="navigate_to_room", arguments={"room_id": best_sub[1], "poi_id": best_sub[2]})
+        if best_fuzzy is not None:
+            return ToolCall(name="navigate_to_room", arguments={"room_id": best_fuzzy[1], "poi_id": best_fuzzy[2]})
     return None
 
 

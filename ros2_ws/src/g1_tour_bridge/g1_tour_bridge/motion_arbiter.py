@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import threading
 from typing import Optional
 
-NAV_KINDS = frozenset({"NAV_PREALIGN", "NAV_FOLLOW", "NAV_FINAL_ALIGN"})
+NAV_KINDS = frozenset({"NAV_PREALIGN", "NAV_FOLLOW", "NAV_FINAL_ALIGN", "CORRIDOR_YIELD"})
 MICRO_KINDS = frozenset({"NAV_PREALIGN", "NAV_FINAL_ALIGN", "MICRO_TURN", "MICRO_MOVE"})
 
 

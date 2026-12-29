@@ -1,17 +1,29 @@
 <!--
-  Unitree G1 Biped-Safe Navigation Behavior Tree (Lean RPP + 1.0Hz Stable Detour).
-  - Global replanning at 1.0 Hz (paired with 2Hz global_costmap) detours around standing people
-    and newly placed obstacles within 1.0s while smoothed biped odom keeps paths steady.
+  Unitree G1 Biped-Safe Navigation Behavior Tree (Event-Driven Side-Locking Detour).
+  - Checks IsPathValid at 2.0 Hz (0.5s reaction): keeps the committed detour side locked while
+    valid and < 4s old (eliminates left/right oscillation), yet replans within 0.5s the instant
+    an obstacle enters the path.
   - NEVER runs blind Spin(90deg) or BackUp recoveries that cause humanoid spinning/stamping.
   - Waits 2s before clearing stale costmaps on controller recovery so real obstacles aren't erased.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="3" name="NavigateRecovery">
+    <RecoveryNode number_of_retries="4" name="NavigateRecovery">
       <PipelineSequence name="NavigateWithReplanning">
-        <RateController hz="1.0">
+        <RateController hz="2.0">
           <RecoveryNode number_of_retries="1" name="ComputePathToPose">
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <Fallback name="SideLockReplanFallback">
+              <ReactiveSequence name="KeepValidPath">
+                <Inverter>
+                  <PathExpiringTimer seconds="4" path="{path}"/>
+                </Inverter>
+                <Inverter>
+                  <GlobalUpdatedGoal/>
+                </Inverter>
+                <IsPathValid path="{path}"/>
+              </ReactiveSequence>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            </Fallback>
             <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
           </RecoveryNode>
         </RateController>
@@ -20,7 +32,7 @@
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
         <Sequence name="BipedSafeWaitAndClearRecovery">
-          <Wait wait_duration="2"/>
+          <Wait wait_duration="1"/>
           <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
           <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
         </Sequence>

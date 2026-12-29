@@ -25,13 +25,13 @@ from agibot_x2_interfaces.msg import TourStatus
 from agibot_x2_interfaces.srv import ExecuteTourCommand
 from geometry_msgs.msg import PoseStamped, Twist
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path as NavPath
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import String
+from std_msgs.msg import Float32, String
 import yaml
 
 from g1_tour_bridge.motion_arbiter import MotionArbiter, MotionToken
@@ -39,6 +39,52 @@ from g1_tour_bridge.motion_arbiter import MotionArbiter, MotionToken
 
 def _yaw_from_quat(x: float, y: float, z: float, w: float) -> float:
     return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+def evaluate_corridor_uturn_guard(
+    plan_xy: List[Tuple[float, float]],
+    *,
+    robot_x: float,
+    robot_y: float,
+    robot_yaw: float,
+    prev_plan_len_m: float,
+    front_obstacle_m: Optional[float],
+    nav_follow_elapsed_s: float,
+    dist_to_goal_m: float,
+) -> Tuple[bool, float, float]:
+    """Detect mid-corridor backward U-turn detours triggered by temporary obstacles.
+
+    Returns (should_yield, plan_len_m, heading_delta_deg).
+    Triggers ONLY when the robot is already mid-walk (past Stage-0 startup), away from goal,
+    faces a real front obstacle (<= 2.2m), and Nav2 suddenly flips the path > 105 deg backward
+    with a >= 3.5m length jump (attempting a whole-floor alternate loop instead of waiting).
+    """
+    if len(plan_xy) < 2:
+        return False, 0.0, 0.0
+    plan_len = 0.0
+    target_pt = plan_xy[-1]
+    found_lookahead = False
+    for i in range(1, len(plan_xy)):
+        x0, y0 = plan_xy[i - 1]
+        x1, y1 = plan_xy[i]
+        plan_len += math.hypot(x1 - x0, y1 - y0)
+        if not found_lookahead and math.hypot(x1 - robot_x, y1 - robot_y) >= 0.60:
+            target_pt = (x1, y1)
+            found_lookahead = True
+    if math.hypot(target_pt[0] - robot_x, target_pt[1] - robot_y) < 0.25:
+        return False, plan_len, 0.0
+    plan_yaw = math.atan2(target_pt[1] - robot_y, target_pt[0] - robot_x)
+    heading_delta_deg = abs(math.degrees(math.remainder(plan_yaw - robot_yaw, math.tau)))
+    should_yield = (
+        nav_follow_elapsed_s >= 2.5
+        and dist_to_goal_m >= 1.2
+        and front_obstacle_m is not None
+        and 0.1 < float(front_obstacle_m) <= 2.2
+        and heading_delta_deg >= 105.0
+        and prev_plan_len_m > 0.5
+        and (plan_len - prev_plan_len_m) >= 3.5
+    )
+    return should_yield, plan_len, heading_delta_deg
 
 
 # Verified Unitree G1 EDU built-in firmware arm gesture IDs (GetActionList api_id=7107)
@@ -237,6 +283,14 @@ class G1TourBridgeNode(Node):
         self._motion = MotionArbiter()
         self._teleop_token: Optional[MotionToken] = None
         self._active_goal_handle: Any = None
+        self._active_nav_token: Optional[MotionToken] = None
+        self._active_nav_goal: Optional[NavigateToPose.Goal] = None
+        self._active_nav_label: str = ""
+        self._nav_follow_start_mono: float = 0.0
+        self._last_plan_len_m: float = 0.0
+        self._yield_bypassed_for_goal: bool = False
+        self._last_yield_speech_mono: float = -1e9
+        self._front_obstacle_m: Optional[float] = None
         self._nav_goal_gen: int = 0
         self._nav_active: bool = False
         self._nav_align_yaw: Optional[float] = None
@@ -292,6 +346,8 @@ class G1TourBridgeNode(Node):
         self.create_subscription(Odometry, "/slam/localized_odom", self._on_odom, be_qos, callback_group=self._cb_group)
         self.create_subscription(String, "/slam/reloc_status", self._on_reloc_status, be_qos, callback_group=self._cb_group)
         self.create_subscription(String, "/g1/cmd_vel_bridge_status", self._on_bridge_status, 10, callback_group=self._cb_group)
+        self.create_subscription(Float32, "/g1/front_obstacle_m", self._on_front_obstacle, 10, callback_group=self._cb_group)
+        self.create_subscription(NavPath, "/plan", self._on_nav_plan, 5, callback_group=self._cb_group)
         self.create_subscription(String, "/tour_guide/tts_audio_b64", self._on_tts_audio_b64, 50, callback_group=self._cb_group)
         self.create_subscription(String, "/tour_guide/action_cue", self._on_action_cue, 10, callback_group=self._cb_group)
 
@@ -348,6 +404,131 @@ class G1TourBridgeNode(Node):
         odom_fresh = (now - self._odom_last_mono) <= 1.5
         reloc_fresh = (now - self._reloc_last_mono) <= 2.5
         return bool(self._relocalized and odom_fresh and reloc_fresh)
+
+    def _on_front_obstacle(self, msg: Float32) -> None:
+        val = float(msg.data)
+        with self._lock:
+            self._front_obstacle_m = val if (math.isfinite(val) and val > 0.0) else None
+
+    def _on_nav_plan(self, msg: NavPath) -> None:
+        poses = msg.poses or []
+        if len(poses) < 2:
+            return
+        plan_xy = [(float(ps.pose.position.x), float(ps.pose.position.y)) for ps in poses]
+        now = time.monotonic()
+        trigger_yield: Optional[Tuple[NavigateToPose.Goal, str, MotionToken, Any, float, float]] = None
+        with self._lock:
+            if (
+                not self._nav_active
+                or self._active_nav_token is None
+                or self._active_nav_goal is None
+                or self._motion.current_kind() != "NAV_FOLLOW"
+                or self._yield_bypassed_for_goal
+            ):
+                return
+            rx, ry, ryaw = float(self._pose["x"]), float(self._pose["y"]), float(self._pose["yaw"])
+            gx = float(self._active_nav_goal.pose.pose.position.x)
+            gy = float(self._active_nav_goal.pose.pose.position.y)
+            dist_goal = math.hypot(gx - rx, gy - ry)
+            should_yield, plan_len, delta_deg = evaluate_corridor_uturn_guard(
+                plan_xy,
+                robot_x=rx,
+                robot_y=ry,
+                robot_yaw=ryaw,
+                prev_plan_len_m=self._last_plan_len_m,
+                front_obstacle_m=self._front_obstacle_m,
+                nav_follow_elapsed_s=max(0.0, now - self._nav_follow_start_mono),
+                dist_to_goal_m=dist_goal,
+            )
+            if not should_yield:
+                # Track baseline forward path length smoothly (ignore spurious U-turn spikes)
+                if plan_len > 0.3 and delta_deg < 90.0:
+                    self._last_plan_len_m = plan_len
+                return
+            tok = self._active_nav_token
+            if not self._motion.transition(tok, "CORRIDOR_YIELD"):
+                return
+            gh = self._active_goal_handle
+            self._active_goal_handle = None
+            goal_copy = self._active_nav_goal
+            label_copy = self._active_nav_label
+            self._detail_message = f"前方通道较窄，正在礼貌等待让行（目标：{label_copy}）"
+            trigger_yield = (goal_copy, label_copy, tok, gh, plan_len, delta_deg)
+
+        if trigger_yield is not None:
+            goal_copy, label_copy, tok, gh, plan_len, delta_deg = trigger_yield
+            self.get_logger().warn(
+                f"Corridor U-turn guard triggered (plan_delta={delta_deg:.0f}deg, len={plan_len:.1f}m); "
+                "stopping cleanly to yield instead of spinning backward"
+            )
+            if gh is not None:
+                try:
+                    gh.cancel_goal_async()
+                except Exception:
+                    pass
+            self._publish_zero_vel()
+            threading.Thread(
+                target=self._run_corridor_yield_wait,
+                args=(goal_copy, label_copy, tok),
+                daemon=True,
+            ).start()
+
+    def _run_corridor_yield_wait(
+        self,
+        goal: NavigateToPose.Goal,
+        label: str,
+        token: MotionToken,
+    ) -> None:
+        """Hold zero velocity facing forward in a narrow corridor, politely ask to pass, then resume."""
+        t0 = time.monotonic()
+        spoke_yield = False
+        max_wait_s = 15.0
+        while not self._stop_threads.is_set() and self._motion.is_active(token):
+            self._publish_zero_vel()
+            elapsed = time.monotonic() - t0
+            with self._lock:
+                fm = self._front_obstacle_m
+                can_speak = (self.mode == "live" and not self._muted and (time.monotonic() - self._last_yield_speech_mono) >= 18.0)
+            if not spoke_yield and elapsed >= 2.5 and (fm is not None and fm <= 1.6):
+                spoke_yield = True
+                if can_speak:
+                    with self._lock:
+                        self._last_yield_speech_mono = time.monotonic()
+                    threading.Thread(
+                        target=lambda: _http_json(
+                            f"{self.console_url}/api/interact",
+                            {
+                                "query_text": "前方窄走廊有人挡路，请用简短礼貌的一句话请对方稍微让一下路，不要调用任何工具。",
+                                "enable_tts": True,
+                                "attach_recent_frames": False,
+                            },
+                            timeout_s=12.0,
+                        ),
+                        daemon=True,
+                    ).start()
+
+            # Check if forward path opened up (or wait budget expired -> allow alternate corridor)
+            clear_ahead = (fm is None or fm >= 1.25)
+            if (elapsed >= 1.2 and clear_ahead) or elapsed >= max_wait_s:
+                allow_alt = elapsed >= max_wait_s
+                if not self._motion.transition(token, "NAV_FOLLOW"):
+                    return
+                with self._lock:
+                    self._nav_follow_start_mono = time.monotonic()
+                    self._last_plan_len_m = 0.0
+                    self._yield_bypassed_for_goal = allow_alt
+                    self._detail_message = (
+                        f"前方仍受阻，正在重新规划绕行至 {label}"
+                        if allow_alt
+                        else f"前方通道已让开，继续前往 {label}"
+                    )
+                self.get_logger().info(
+                    f"Corridor yield ended after {elapsed:.1f}s (allow_alternate={allow_alt}); resuming Nav2 to {label}"
+                )
+                send_future = self._nav_client.send_goal_async(goal, feedback_callback=self._on_nav2_feedback)
+                send_future.add_done_callback(lambda fut, t=token: self._on_nav2_goal_response(fut, label, t))
+                return
+            time.sleep(0.4)
 
     def _on_bridge_status(self, msg: String) -> None:
         try:
@@ -619,11 +800,21 @@ class G1TourBridgeNode(Node):
 
         if not suppressed:
             prompt = f"我们现在到达了{room_id}房间的「{label}」展位，请用自然亲切的导览员口吻，用2到3句话简明介绍这个展位或设备，不要调用移动工具。"
-            _http_json(
-                f"{self.console_url}/api/interact",
-                {"query_text": prompt, "enable_tts": True, "attach_recent_frames": False},
-                timeout_s=45.0,
-            )
+            nar_ok = False
+            for attempt in range(2):
+                resp_body = _http_json(
+                    f"{self.console_url}/api/interact",
+                    {"query_text": prompt, "enable_tts": True, "attach_recent_frames": False},
+                    timeout_s=28.0,
+                )
+                if isinstance(resp_body, dict) and not resp_body.get("error"):
+                    nar_ok = True
+                    break
+                self.get_logger().warn(f"Tour stop narration attempt {attempt + 1} failed for {label}: {resp_body}")
+                if attempt == 0:
+                    time.sleep(1.5)
+            if not nar_ok:
+                self.get_logger().warn(f"Tour stop narration gave up after 2 attempts for {label}")
 
         time.sleep(1.5)
         deadline = time.monotonic() + 45.0
@@ -693,34 +884,48 @@ class G1TourBridgeNode(Node):
         if can_g:
             self._dispatch_gesture("present")
 
-        if not suppressed:
-            level_hint = {
-                "brief": "用1到2句精炼口语点出核心亮点",
-                "expert": "结合技术原理与关键细节深入讲解（3到4句自然口语）",
-            }.get(audience_level, "用2到3句自然亲切的展厅导览员口吻简明介绍")
-            room_prefix = f"{room_id}房间的" if room_id else ""
-            prompt = f"请介绍{room_prefix}「{label}」（点位 {poi_id or label}），{level_hint}，不要调用移动工具。"
-            _http_json(
-                f"{self.console_url}/api/interact",
-                {"query_text": prompt, "enable_tts": True, "attach_recent_frames": False},
-                timeout_s=45.0,
-            )
+        try:
+            if not suppressed:
+                level_hint = {
+                    "brief": "用1到2句精炼口语点出核心亮点",
+                    "expert": "结合技术原理与关键细节深入讲解（3到4句自然口语）",
+                }.get(audience_level, "用2到3句自然亲切的展厅导览员口吻简明介绍")
+                if poi_id:
+                    room_prefix = f"{room_id}房间的" if room_id else ""
+                    prompt = f"请介绍{room_prefix}「{label}」（点位 {poi_id}），{level_hint}，不要调用移动工具。"
+                else:
+                    prompt = f"我们现在到达了「{label}」（房间 {room_id}），请用自然亲切的导览员口吻，用2到3句话简明介绍这个区域和里面的主要看点，不要调用移动工具。"
+                nar_ok = False
+                for attempt in range(2):
+                    resp_body = _http_json(
+                        f"{self.console_url}/api/interact",
+                        {"query_text": prompt, "enable_tts": True, "attach_recent_frames": False},
+                        timeout_s=28.0,
+                    )
+                    if isinstance(resp_body, dict) and not resp_body.get("error"):
+                        nar_ok = True
+                        break
+                    self.get_logger().warn(f"Arrival narration attempt {attempt + 1} failed for {label}: {resp_body}")
+                    if attempt == 0:
+                        time.sleep(1.5)
+                if not nar_ok:
+                    self.get_logger().warn(f"Arrival narration gave up after 2 attempts for {label}")
 
-        time.sleep(1.2)
-        deadline = time.monotonic() + 45.0
-        while time.monotonic() < deadline and not self._stop_threads.is_set():
+            time.sleep(1.2)
+            deadline = time.monotonic() + 45.0
+            while time.monotonic() < deadline and not self._stop_threads.is_set():
+                with self._lock:
+                    if self._estop or self._seq_gen != seq_gen:
+                        return
+                    speaking = self._speaking
+                if not speaking:
+                    break
+                time.sleep(0.3)
+        finally:
             with self._lock:
-                if self._estop or self._seq_gen != seq_gen:
-                    return
-                speaking = self._speaking
-            if not speaking:
-                break
-            time.sleep(0.3)
-
-        with self._lock:
-            if self._state == "EXPLAINING" and not self._tour_active and not self._nav_active:
-                self._state = "IDLE"
-                self._detail_message = f"讲解完成：{label}"
+                if self._state == "EXPLAINING" and not self._tour_active and not self._nav_active:
+                    self._state = "IDLE"
+                    self._detail_message = f"讲解完成：{label}"
 
     def _run_welcome_greeting(self, seq_gen: int) -> None:
         """Play welcome wave gesture and greeting speech upon reaching welcome_point."""
@@ -1246,6 +1451,12 @@ class G1TourBridgeNode(Node):
         with self._lock:
             prev_gh = self._active_goal_handle
             self._active_goal_handle = None
+            self._active_nav_token = token
+            self._active_nav_goal = goal
+            self._active_nav_label = label or f"({x:.2f}, {y:.2f})"
+            self._nav_follow_start_mono = 0.0
+            self._last_plan_len_m = 0.0
+            self._yield_bypassed_for_goal = False
             self._teleop_twist = None
             self._teleop_token = None
             self._nav_goal_gen = token.motion_id
@@ -1360,6 +1571,7 @@ class G1TourBridgeNode(Node):
             if not self._motion.transition(token, "NAV_FOLLOW"):
                 return
             with self._lock:
+                self._nav_follow_start_mono = time.monotonic()
                 self._state = "NAVIGATING"
                 self._detail_message = (
                     f"正在导航至 {label or f'({goal.pose.pose.position.x:.2f}, {goal.pose.pose.position.y:.2f})'}"
@@ -1447,7 +1659,7 @@ class G1TourBridgeNode(Node):
         except Exception:
             status = 0
 
-        if not self._motion.is_active(token):
+        if not self._motion.is_active(token) or self._motion.current_kind() != "NAV_FOLLOW":
             return
 
         if status != 4:
@@ -1760,12 +1972,16 @@ class G1TourBridgeNode(Node):
                 ok, msg, reason = False, f"未找到房间/点位坐标 ({room_id}/{poi_id})", "poi_not_found"
             else:
                 eff_room = room_id or str(target.get("room_id") or "1801")
+                should_explain = (
+                    cmd != "return_standby"
+                    and (bool(poi_id) or (bool(eff_room) and eff_room.lower() not in ("wc", "standby_point", "welcome_point")))
+                )
                 with self._lock:
                     self._seq_gen += 1
                     self._welcome_on_arrival = False
                     self._explain_on_arrival = (
                         {"poi_id": poi_id, "label": str(target["label"]), "room_id": eff_room}
-                        if (cmd != "return_standby" and bool(poi_id))
+                        if should_explain
                         else None
                     )
                     self._target_room_id = eff_room

@@ -261,24 +261,27 @@ def d435_points_to_base_obstacles_and_clear(
         & (np.abs(base[:, 1]) <= 0.34)
         & (base[:, 2] <= 1.60)
     )
+    # Range-adaptive lower height threshold: keep strict 0.22m near feet (r<=1.5m) for zero floor leak,
+    # and relax to 0.18m at r>1.5m so downward-pitched D435i detects pedestrians/robots earlier at 2.2..3.0m.
+    eff_min_h = np.where(r > 1.50, min(float(min_height_m), 0.18), float(min_height_m))
     obs_mask = (
         (~in_body)
         & (base[:, 0] > 0.15)
         & (r >= float(min_range_m))
         & (r <= float(max_range_m))
-        & (base[:, 2] >= float(min_height_m))
+        & (base[:, 2] >= eff_min_h)
         & (base[:, 2] <= float(max_height_m))
     )
     obs = np.ascontiguousarray(base[obs_mask], dtype=np.float32)
 
-    # Verified clear-space rays: valid floor points (z in [-0.20, min_height_m)) or distant valid points (r > max_range_m)
+    # Verified clear-space rays: valid floor points (z in [-0.20, eff_min_h)) or distant valid points (r > max_range_m)
     # prove the space along that angular beam is genuinely observable and clear up to r.
     clr_mask = (
         (~in_body)
         & (base[:, 0] > 0.20)
         & (r >= float(min_range_m))
         & (
-            ((base[:, 2] >= -0.20) & (base[:, 2] < float(min_height_m)))
+            ((base[:, 2] >= -0.20) & (base[:, 2] < eff_min_h))
             | ((r > float(max_range_m)) & (base[:, 2] >= -0.20) & (base[:, 2] <= 2.2))
         )
     )

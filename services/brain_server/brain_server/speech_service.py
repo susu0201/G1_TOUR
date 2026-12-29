@@ -82,9 +82,11 @@ def _normalize_asr_domain_text(text: str) -> str:
         lambda m: "".join(_SPOKEN_DIGIT_MAP.get(ch, ch) for ch in m.group(1)),
         out,
     )
-    # Fix recurring leading-syllable homophones of G1 wake word "小宇"
+    # Fix recurring homophones of G1 wake word "小宇" anywhere in noisy tour-hall utterances
+    # (supports repeated calls like "小雨小雨小雨小雨" and mid-utterance wake after crowd chatter,
+    # while protecting genuine weather phrases like "下小雨" / "有小雨" / "转小雨").
     out = re.sub(
-        r"^(?:(?:你好|嗨|嘿|哈喽)[，,\s]*)?(?:小雨|晓宇|小语|小玉|小羽|小禹|脚与|校与|小你)(?=[，,。\s]*(?:带|去|向|往|前|后|左|右|转|走|握|比|跳|挥|介|讲|停|看|你|帮|来|给|请|打|站|回|开|关|$))",
+        r"(?<![下有会暴中大阵毛飘转夹])小雨|(?:晓宇|小语|小玉|小羽|小禹|脚与|校与|小你)",
         "小宇",
         out,
     )

@@ -228,7 +228,7 @@ def main() -> None:
                 device=os.environ.get("G1_DEPTH_VIDEO_DEV", "/dev/video0"),
                 target_host="127.0.0.1",
                 target_port=int(os.environ.get("G1_D435_UDP_PORT", "19523")),
-                target_hz=float(os.environ.get("G1_D435_DEPTH_HZ", "10.0")),
+                target_hz=float(os.environ.get("G1_D435_DEPTH_HZ", "8.0")),
             )
             depth_pub.start()
         except Exception as exc:

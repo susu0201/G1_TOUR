@@ -46,15 +46,20 @@ set -u
 IFACE="${G1_WIFI_IFACE:-wlan0}"
 CHECK_INTERVAL_S="${G1_WIFI_CHECK_INTERVAL_S:-5}"
 WEAK_DBM="${G1_WIFI_WEAK_DBM:--70}"
+DEADZONE_5G_DBM="${G1_WIFI_DEADZONE_5G_DBM:--78}"
+FALLBACK_24G_SSID="${G1_WIFI_FALLBACK_24G_SSID:-1801}"
+PRIMARY_5G_SSID="${G1_WIFI_PRIMARY_5G_SSID:-1801_5G}"
+RETURN_5G_DBM="${G1_WIFI_RETURN_5G_DBM:--62}"
 GAIN_MIN_DB="${G1_WIFI_GAIN_MIN_DB:-6}"
 STREAK_NEED="${G1_WIFI_WEAK_STREAK:-2}"
 COOLDOWN_S="${G1_WIFI_ROAM_COOLDOWN_S:-25}"
 
 weak_streak=0
 last_roam_ts=0
+last_5g_check_ts=0
 
 iw dev "${IFACE}" set power_save off 2>/dev/null || true
-echo "[g1_wifi_roam_guard] Started on ${IFACE} (interval=${CHECK_INTERVAL_S}s weak<=${WEAK_DBM}dBm x${STREAK_NEED} gain>=+${GAIN_MIN_DB}dB cooldown=${COOLDOWN_S}s)"
+echo "[g1_wifi_roam_guard] Started on ${IFACE} (interval=${CHECK_INTERVAL_S}s weak<=${WEAK_DBM}dBm x${STREAK_NEED} gain>=+${GAIN_MIN_DB}dB 2.4g_fallback<=${DEADZONE_5G_DBM}dBm)"
 
 parse_best_ap() {
   local ssid="$1"
@@ -100,6 +105,26 @@ while true; do
     continue
   fi
 
+  now_ts="$(date +%s)"
+  # If currently on 2.4GHz fallback SSID, periodically check whether primary 5GHz is strong again (>= -62 dBm)
+  if [ "${cur_ssid}" = "${FALLBACK_24G_SSID}" ] && [ $((now_ts - last_roam_ts)) -ge "${COOLDOWN_S}" ] && [ $((now_ts - last_5g_check_ts)) -ge 30 ]; then
+    last_5g_check_ts="${now_ts}"
+    if nmcli -t -f NAME con show | grep -Fxq "${PRIMARY_5G_SSID}"; then
+      best_5g="$(iw dev "${IFACE}" scan freq 5180 flush 2>/dev/null | parse_best_ap "${PRIMARY_5G_SSID}" "" || true)"
+      b5_dbm="$(echo "${best_5g}" | awk '{print $1}')"
+      b5_bssid="$(echo "${best_5g}" | awk '{print $2}')"
+      if [ -n "${b5_bssid}" ] && [ -n "${b5_dbm}" ] && [ "${b5_dbm}" -ge "${RETURN_5G_DBM}" ]; then
+        echo "[g1_wifi_roam_guard] Returning from 2.4G '${cur_ssid}' (${cur_dbm} dBm) -> '${PRIMARY_5G_SSID}' ${b5_bssid} (${b5_dbm} dBm)"
+        nmcli con mod "${PRIMARY_5G_SSID}" 802-11-wireless.bssid "${b5_bssid}" >/dev/null 2>&1 || true
+        nmcli con up "${PRIMARY_5G_SSID}" >/dev/null 2>&1 || true
+        nmcli con mod "${PRIMARY_5G_SSID}" 802-11-wireless.bssid "" >/dev/null 2>&1 || true
+        last_roam_ts="$(date +%s)"
+        weak_streak=0
+        continue
+      fi
+    fi
+  fi
+
   if [ "${cur_dbm}" -le "${WEAK_DBM}" ]; then
     weak_streak=$((weak_streak + 1))
   else
@@ -111,7 +136,6 @@ while true; do
     continue
   fi
 
-  now_ts="$(date +%s)"
   if [ $((now_ts - last_roam_ts)) -lt "${COOLDOWN_S}" ]; then
     continue
   fi
@@ -144,32 +168,51 @@ while true; do
           echo "[g1_wifi_roam_guard] wpa_cli roam succeeded -> ${after_bssid}"
         fi
       fi
-      # 2) Fallback: temporarily pin BSSID on the EXISTING static-IP profile, reconnect, then immediately clear pin
-      if [ "${switched}" -eq 0 ]; then
+      # 2) NEVER trigger disruptive nmcli con up (15-22s blackout!) when signal is still usable (> -78 dBm).
+      #    Only allow nmcli reconnect when truly inside a dead-zone (<= DEADZONE_5G_DBM).
+      if [ "${switched}" -eq 0 ] && [ "${cur_dbm}" -le "${DEADZONE_5G_DBM}" ]; then
         if nmcli con mod "${cur_ssid}" 802-11-wireless.bssid "${best_bssid}" >/dev/null 2>&1 \
            && nmcli con up "${cur_ssid}" >/dev/null 2>&1; then
           nmcli con mod "${cur_ssid}" 802-11-wireless.bssid "" >/dev/null 2>&1 || true
           after_bssid="$(iw dev "${IFACE}" link 2>/dev/null | awk '/^Connected to /{print tolower($3); exit}')"
-          echo "[g1_wifi_roam_guard] nmcli profile BSSID roam -> ${after_bssid:-unknown}"
+          echo "[g1_wifi_roam_guard] dead-zone nmcli profile BSSID roam -> ${after_bssid:-unknown}"
         else
           nmcli con mod "${cur_ssid}" 802-11-wireless.bssid "" >/dev/null 2>&1 || true
-          nmcli con up "${cur_ssid}" >/dev/null 2>&1 || true
-          after_bssid="$(iw dev "${IFACE}" link 2>/dev/null | awk '/^Connected to /{print tolower($3); exit}')"
-          echo "[g1_wifi_roam_guard] nmcli con up fallback -> ${after_bssid:-unknown}"
         fi
+      elif [ "${switched}" -eq 0 ]; then
+        echo "[g1_wifi_roam_guard] wpa_cli roam did not switch at ${cur_dbm} dBm; keeping live link (skipping disruptive nmcli reconnect)"
       fi
       last_roam_ts="$(date +%s)"
       weak_streak=0
-    else
-      echo "[g1_wifi_roam_guard] Weak RSSI ${cur_dbm} dBm on ${cur_bssid}; best sibling ${best_bssid} is only ${best_dbm} dBm (+${gain} dB < +${GAIN_MIN_DB} dB)"
-      last_roam_ts="${now_ts}"
-      weak_streak=0
+      continue
     fi
-  else
-    echo "[g1_wifi_roam_guard] Weak RSSI ${cur_dbm} dBm on ${cur_bssid}; no sibling AP found for '${cur_ssid}'"
-    last_roam_ts="${now_ts}"
-    weak_streak=0
   fi
+
+  # Dead-zone 5GHz -> 2.4GHz fallback (e.g. restroom area where ALL 5GHz APs drop <= -78 dBm)
+  if [ "${cur_ssid}" = "${PRIMARY_5G_SSID}" ] && [ "${cur_dbm}" -le "${DEADZONE_5G_DBM}" ]; then
+    if nmcli -t -f NAME con show | grep -Fxq "${FALLBACK_24G_SSID}"; then
+      best_24="$(iw dev "${IFACE}" scan freq 2462 flush 2>/dev/null | parse_best_ap "${FALLBACK_24G_SSID}" "" || true)"
+      if [ -z "${best_24}" ]; then
+        best_24="$(iw dev "${IFACE}" scan flush 2>/dev/null | parse_best_ap "${FALLBACK_24G_SSID}" "" || true)"
+      fi
+      b24_dbm="$(echo "${best_24}" | awk '{print $1}')"
+      b24_bssid="$(echo "${best_24}" | awk '{print $2}')"
+      if [ -n "${b24_bssid}" ] && [ -n "${b24_dbm}" ] && [ $((b24_dbm - cur_dbm)) -ge 8 ]; then
+        echo "[g1_wifi_roam_guard] 5G dead-zone (${cur_dbm} dBm on ${cur_bssid}); falling back to 2.4G '${FALLBACK_24G_SSID}' ${b24_bssid} (${b24_dbm} dBm)"
+        nmcli con mod "${FALLBACK_24G_SSID}" 802-11-wireless.bssid "${b24_bssid}" >/dev/null 2>&1 || true
+        nmcli con up "${FALLBACK_24G_SSID}" >/dev/null 2>&1 || true
+        nmcli con mod "${FALLBACK_24G_SSID}" 802-11-wireless.bssid "" >/dev/null 2>&1 || true
+        last_roam_ts="$(date +%s)"
+        last_5g_check_ts="${last_roam_ts}"
+        weak_streak=0
+        continue
+      fi
+    fi
+  fi
+
+  echo "[g1_wifi_roam_guard] Weak RSSI ${cur_dbm} dBm on ${cur_bssid}; no better AP found (best sibling=${best_bssid:-none} ${best_dbm:-n/a} dBm)"
+  last_roam_ts="${now_ts}"
+  weak_streak=0
 done
 GUARD
 chmod +x /usr/local/bin/g1_wifi_roam_guard.sh

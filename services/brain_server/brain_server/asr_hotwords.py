@@ -13,6 +13,15 @@ CONTROL_HOTWORDS = (
     "继续 暂停 恢复 恢复导航 继续导航 绕开 带我去 带我们去 "
     "两步 一米 两米 三米 四米 五米 半米 三十度 四十五度 九十度 一百八十度"
 )
+# Wake word + critical control terms that MUST ALWAYS stay pinned at the front of Paraformer hotwords
+_WAKE_AND_CORE_HOTWORDS = (
+    "小宇",
+    "停下",
+    "暂停",
+    "继续",
+    "返回待机位",
+    "宇树G1",
+)
 # Compact high-signal control core sent to SeACo-Paraformer so filler words never crowd out scene entities
 _PRIORITY_HOTWORDS = (
     "灵犀",
@@ -72,7 +81,8 @@ class SceneHotwords:
     def __init__(self, config_dir: Path) -> None:
         self.config_dir = config_dir
         self._cache_key: tuple | None = None
-        self._scene_terms: tuple[str, ...] = ()
+        self._scene_primary_terms: tuple[str, ...] = ()
+        self._scene_alias_terms: tuple[str, ...] = ()
 
     def get(self, extra: str = "") -> str:
         sid = str(_read_yaml(self.config_dir / "active_scene.yaml").get("active_scene_id", "floor_18f")).lower()
@@ -90,28 +100,33 @@ class SceneHotwords:
             key = (scene_file,)
         if key != self._cache_key:
             raw = _read_yaml(scene_file)
-            terms: List[str] = []
+            primary_terms: List[str] = []
+            alias_terms: List[str] = []
             for group in ("rooms", "devices"):
                 entries = raw.get(group)
                 if not isinstance(entries, dict):
                     continue
                 for ident, entry in entries.items():
                     if group == "rooms" and str(ident).isdigit():
-                        terms.append(str(ident))
+                        primary_terms.append(str(ident))
                     if not isinstance(entry, dict):
                         continue
                     name = str(entry.get("name") or "").strip()
-                    if name not in ("待录入资料", "未命名"):
-                        terms.extend(_expand_entity_tokens(name))
+                    if name and name not in ("待录入资料", "未命名"):
+                        primary_terms.extend(_expand_entity_tokens(name))
                     aliases = entry.get("aliases")
                     if isinstance(aliases, list):
                         for alias in aliases:
                             if isinstance(alias, str):
-                                terms.extend(_expand_entity_tokens(alias))
-            self._scene_terms = tuple(terms)
+                                alias_terms.extend(_expand_entity_tokens(alias))
+            self._scene_primary_terms = tuple(primary_terms)
+            self._scene_alias_terms = tuple(alias_terms)
             self._cache_key = key
-        # Scene entities + extra hints take priority over compact control core (cap <= 32 for SeACo clarity)
-        candidates = [*extra.split(), *self._scene_terms, *_PRIORITY_HOTWORDS]
+        # Strict priority tiers (cap <= 48):
+        #   1) Wake word & emergency control ("小宇", "停下", "暂停", "继续") — NEVER crowded out!
+        #   2) Canonical room/POI names from scene.yaml (primary_terms)
+        #   3) Caller extra hotwords + scene aliases + priority control fill
+        candidates = [*_WAKE_AND_CORE_HOTWORDS, *self._scene_primary_terms, *extra.split(), *self._scene_alias_terms, *_PRIORITY_HOTWORDS]
         # Pass words, never FunASR's URL/.txt inputs. Bound encoder work for large scenes.
         words = dict.fromkeys(term for term in candidates if _TOKEN.fullmatch(term))
-        return " ".join(list(words)[:32])
+        return " ".join(list(words)[:48])

@@ -269,7 +269,6 @@ devices:
     aliases:
     - 无人机体验
     - 无人机设备
-    - 无人机
     gesture_cue: present_right_open
     expression_cue: warm_smile
     offline_audio_id: offline_poi_1814_mxqyciit
@@ -353,7 +352,9 @@ devices:
     standoff_distance_m: 1.1
     movable: false
     aliases:
+    - 无人机测试场景
     - 无人机场地
+    - 测试场地
     - 飞行场地
     gesture_cue: present_right_open
     expression_cue: warm_smile

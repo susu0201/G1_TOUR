@@ -951,9 +951,16 @@ class G1As2LocalizerNode(Node):
                             ox, oy, oyaw = bx, by, byaw
 
                         upright_ok = (abs(broll) <= 0.25 and abs(bpitch) <= 0.25)
+                        # Physical confidence criterion:
+                        # - Normal tracking: state 1/2 with hit>=0.45
+                        # - Sparse corridor: hit>=0.45 with >=260 matched wall points
+                        # - Crowded tour group surrounding G1: visitors occlude 60-75% of static walls,
+                        #   so hit_ratio can drop to 0.25-0.40 while 900-2500 wall points remain locked!
                         good = upright_ok and (
-                            (state_code in (1, 2) and hit_ratio >= 0.50 and matched_cnt >= 45)
-                            or (hit_ratio >= 0.70 and matched_cnt >= 120)
+                            (state_code in (1, 2) and hit_ratio >= 0.45 and matched_cnt >= 45)
+                            or (hit_ratio >= 0.45 and matched_cnt >= 260)
+                            or (hit_ratio >= 0.24 and matched_cnt >= 900)
+                            or (hit_ratio >= 0.65 and matched_cnt >= 100)
                         )
                         now_mono_chk = time.monotonic()
                         if not upright_ok:
@@ -975,10 +982,10 @@ class G1As2LocalizerNode(Node):
                         if not good and upright_ok:
                             if weak_since is None:
                                 weak_since = now_mono_chk
-                            elif (now_mono_chk - weak_since) >= 8.0 and (now_mono_chk - last_auto_reloc_mono) >= 30.0:
+                            elif (now_mono_chk - weak_since) >= 12.0 and (now_mono_chk - last_auto_reloc_mono) >= 35.0:
                                 self.get_logger().warn(
                                     f"AS2 tracking weak (state={state_code}, hit={hit_ratio:.2f}, matched={matched_cnt}) "
-                                    "for >=8s; triggering automatic global relocalization"
+                                    "for >=12s; triggering automatic global relocalization"
                                 )
                                 last_auto_reloc_mono = now_mono_chk
                                 self._global_reloc_event.set()

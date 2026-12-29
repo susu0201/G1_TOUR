@@ -195,13 +195,15 @@ class V4L2DepthCapture:
             fcntl.ioctl(fd, VIDIOC_QUERYCAP, cap)
 
             negotiated = False
+            last_os_err: Optional[OSError] = None
             for req_w, req_h, req_fps in self.preferred_modes:
                 fmt = bytearray(208)
                 struct.pack_into("<I", fmt, 0, V4L2_BUF_TYPE_VIDEO_CAPTURE)
                 struct.pack_into("<IIII", fmt, 8, req_w, req_h, V4L2_PIX_FMT_Z16, V4L2_FIELD_ANY)
                 try:
                     fcntl.ioctl(fd, VIDIOC_S_FMT, fmt)
-                except OSError:
+                except OSError as exc:
+                    last_os_err = exc
                     continue
                 act_w, act_h, act_pf, _field, act_bpl = struct.unpack_from("<IIIII", fmt, 8)
                 if act_pf == V4L2_PIX_FMT_Z16 and act_w >= 160 and act_h >= 120:
@@ -220,6 +222,8 @@ class V4L2DepthCapture:
                     break
 
             if not negotiated:
+                if last_os_err is not None:
+                    raise RuntimeError(f"{self.device} VIDIOC_S_FMT failed: {last_os_err}")
                 raise RuntimeError(f"{self.device} does not support V4L2 Z16 depth format")
 
             # Request 3 MMAP buffers

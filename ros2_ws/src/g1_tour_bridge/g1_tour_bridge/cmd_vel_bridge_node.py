@@ -397,7 +397,7 @@ class G1CmdVelBridgeNode(Node):
             self.mode == "live"
             and not self._teleop_active
             and not self._localization_valid
-            and (now - self._loc_valid_last_mono) > 0.8
+            and (now - self._loc_valid_last_mono) > 1.2
         ):
             return 0.0, 0.0, 0.0, "localization_lost"
         if (now - self._last_cmd_mono) > self.watchdog_timeout_s:
@@ -429,12 +429,15 @@ class G1CmdVelBridgeNode(Node):
                 reason = "hard_brake_forward"
             elif (
                 self._front_obstacle_m is not None
-                and self._front_obstacle_m < self.slowdown_front_m
+                and self._front_obstacle_m < min(self.slowdown_front_m, 1.05)
+                and (self._front_obstacle_m < 0.88 or abs(wz) < 0.18)
             ):
-                # Linearly taper forward speed as a human/obstacle enters [0.72m .. 1.25m]
-                span = max(0.10, self.slowdown_front_m - self.hard_brake_front_m)
+                # Only taper vx when heading nearly straight into a close obstacle (<1.05m) or very close (<0.88m);
+                # when RPP is actively steering around an obstacle (|wz|>=0.18 at 0.88..1.25m), let RPP own detour speed.
+                eff_slow = min(self.slowdown_front_m, 1.05)
+                span = max(0.10, eff_slow - self.hard_brake_front_m)
                 ratio = max(0.0, min(1.0, (self._front_obstacle_m - self.hard_brake_front_m) / span))
-                scale = 0.35 + 0.65 * ratio
+                scale = 0.45 + 0.55 * ratio
                 vx = vx * scale
                 reason = "slowdown_forward"
         elif self.hard_brake_enabled and vx < 0.0 and rear_brake_active:

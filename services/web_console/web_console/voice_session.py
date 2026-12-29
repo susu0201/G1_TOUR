@@ -95,17 +95,37 @@ class VoiceSession:
             self._tick()
             return self._status_locked()
 
+    def _wake_pattern(self) -> str:
+        """Regex fragment matching self.wake plus safe homophones when wake word is '小宇'."""
+        if self.wake == '小宇':
+            return r'(?:小宇|(?<![下有会暴中大阵毛飘转夹])小雨|晓宇|小语|小玉|小羽|小禹|脚与|校与|小你)'
+        return re.escape(self.wake)
+
     def admit(self, transcript):
         text = transcript.strip(' ，,。！？!?、')
-        esc_wake = re.escape(self.wake)
-        match = re.match(r'^(?:(?:你好|嗨|嘿|哈喽)[，, ]*)?' + esc_wake + r'[，,。！？!?、 ]*', text)
+        wake_pat = self._wake_pattern()
+        wake_run = r'(?:' + wake_pat + r'[，,。！？!?、 ]*)+'
+        match = re.match(r'^(?:(?:你好|嗨|嘿|哈喽)[，, ]*)?' + wake_run, text)
         if match:
-            text = text[match.end():]
+            text = text[match.end():].strip(' ，,。！？!?、')
         else:
-            tail = re.search(r'[，,。！？!?、 ]*(?:吧|呀|啊)?' + esc_wake + r'$', text)
-            if tail:
-                match = tail
-                text = text[:tail.start()].strip(' ，,。！？!?、')
+            # Handle noisy tour-hall clips where crowd chatter precedes the wake word:
+            # e.g. "非常多小雨小雨" -> wake; "那边聊天小宇带我去1814" -> query "带我去1814".
+            matches = list(re.finditer(wake_run, text))
+            if matches:
+                last_m = matches[-1]
+                after = text[last_m.end():].strip(' ，,。！？!?、')
+                before = re.sub(r'[，,。！？!?、 ]*(?:吧|呀|啊)?$', '', text[:last_m.start()]).strip(' ，,。！？!?、')
+                match = last_m
+                if after:
+                    text = after
+                elif before and re.search(
+                    r'(?:带|去|向|往|讲|介|停|别动|别走|急停|取消|回|看|帮|请|问|什么|哪|怎么|为啥|吗|呢|握手|比心|挥手|跳舞|音量|静音|继续|暂停|前进|后退|左转|右转|站|走)',
+                    before,
+                ):
+                    text = before
+                else:
+                    text = ''
         with self._lock:
             self._tick()
             if re.search(r'^(?:请|快|马上|赶快)?(?:停(?:止|下|一停)?|别动|不要动|别走了|急停|取消导航|stop)', text, re.I):
