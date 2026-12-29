@@ -1,7 +1,7 @@
 <!--
   Unitree G1 Biped-Safe Navigation Behavior Tree (Lean RPP + 1.0Hz Stable Detour).
   - Global replanning at 1.0 Hz (paired with 2Hz global_costmap) detours around standing people
-    and newly placed obstacles within 1.0s without left/right path flip-flopping.
+    and newly placed obstacles within 1.0s while smoothed biped odom keeps paths steady.
   - NEVER runs blind Spin(90deg) or BackUp recoveries that cause humanoid spinning/stamping.
   - Waits 2s before clearing stale costmaps on controller recovery so real obstacles aren't erased.
 -->

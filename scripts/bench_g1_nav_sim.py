@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated 6-Scenario Offline Nav2 Benchmark for Unitree G1 EDU (mode=sim).
+"""Automated 9-Scenario Offline Nav2 Benchmark for Unitree G1 EDU (mode=sim).
 
 Runs strictly on an isolated ROS_DOMAIN_ID (default 42) against g1_nav_stack.launch.py
 with realistic G1 biped lag (0.25s) and deadband (vx<0.08, pure-spin wz<0.12).
@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import rclpy
 from action_msgs.msg import GoalStatus
+from agibot_x2_interfaces.srv import ExecuteTourCommand
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap
@@ -68,6 +69,7 @@ class G1NavBenchmark(Node):
         self.create_subscription(String, "/g1/cmd_vel_bridge_status", self._on_bridge_status, 10)
 
         self._nav_client = ActionClient(self, NavigateToPose, "navigate_to_pose")
+        self._tour_cmd = self.create_client(ExecuteTourCommand, "/tour_guide/execute_command")
         self._clear_local = self.create_client(ClearEntireCostmap, "/local_costmap/clear_entirely_local_costmap")
         self._clear_global = self.create_client(ClearEntireCostmap, "/global_costmap/clear_entirely_global_costmap")
 
@@ -162,6 +164,46 @@ class G1NavBenchmark(Node):
         self.clear_obstacles_and_costmaps()
         self.spin_wait(0.5)
 
+    def run_tour_command(self, cmd: str, poi_id: str = "") -> Tuple[bool, str]:
+        if not self._tour_cmd.wait_for_service(timeout_sec=5.0):
+            return False, "tour_cmd_unavailable"
+        req = ExecuteTourCommand.Request()
+        req.command = cmd
+        req.target_poi_id = poi_id
+        fut = self._tour_cmd.call_async(req)
+        t0 = time.monotonic()
+        while not fut.done() and time.monotonic() - t0 < 5.0:
+            rclpy.spin_once(self, timeout_sec=0.05)
+        if not fut.done() or fut.result() is None:
+            return False, "tour_cmd_timeout"
+        res = fut.result()
+        return bool(res.success), str(res.message)
+
+    def record_while_active(self, timeout_s: float = 65.0, min_wait_s: float = 2.0) -> Tuple[float, List[Dict[str, Any]]]:
+        with self._lock:
+            self._samples = []
+            self._recording = True
+        t0 = time.monotonic()
+        saw_motion = False
+        idle_since: Optional[float] = None
+        while time.monotonic() - t0 < timeout_s:
+            rclpy.spin_once(self, timeout_sec=0.05)
+            with self._lock:
+                moving = (abs(self.applied_vx) > 0.02 or abs(self.applied_wz) > 0.05)
+            if moving:
+                saw_motion = True
+                idle_since = None
+            elif saw_motion and (time.monotonic() - t0) >= min_wait_s:
+                if idle_since is None:
+                    idle_since = time.monotonic()
+                elif (time.monotonic() - idle_since) >= 1.8:
+                    break
+        elapsed = time.monotonic() - t0
+        with self._lock:
+            self._recording = False
+            samples = list(self._samples)
+        return elapsed, samples
+
     def run_goal(
         self,
         gx: float,
@@ -252,9 +294,12 @@ def _analyze_samples(
     last_sig_wz_t = -1e9
     brake_hits = 0
     slowdown_hits = 0
+    vx_drops = 0
     for i, s in enumerate(samples):
         if i > 0:
             path_len += math.hypot(s["x"] - samples[i - 1]["x"], s["y"] - samples[i - 1]["y"])
+            if float(samples[i - 1]["avx"]) >= 0.12 and float(s["avx"]) < 0.01 and s["reason"] == "ok":
+                vx_drops += 1
         cte = _point_to_segment_dist(s["x"], s["y"], start_xy[0], start_xy[1], goal_xy[0], goal_xy[1])
         if cte > max_cte:
             max_cte = cte
@@ -281,6 +326,7 @@ def _analyze_samples(
         "arr_err": round(arr_err, 3),
         "max_cte": round(max_cte, 3),
         "spin_flips": spin_flips,
+        "vx_drops": vx_drops,
         "max_wz": round(max_wz, 2),
         "brake_hits": brake_hits,
         "slowdown_hits": slowdown_hits,
@@ -296,7 +342,7 @@ def main() -> int:
         if not node.wait_ready(timeout_s=35.0):
             print("[BENCH] ERROR: Nav2 stack did not become ready!", flush=True)
             return 2
-        print("[BENCH] Stack ready! Running 6 benchmark scenarios...\n", flush=True)
+        print("[BENCH] Stack ready! Running 9 benchmark scenarios...\n", flush=True)
 
         # ---- Scenario 1: 1801 Straight Walk ----
         node.teleport(7.67, 0.11, math.pi)
@@ -450,9 +496,41 @@ def main() -> int:
         node.teleport(0.47, -0.73, -math.pi / 2.0)
         st, dur, smp = node.run_goal(-9.49, -5.57, 0.17, timeout_s=110.0)
         m = _analyze_samples(smp, (0.47, -0.73), (-9.49, -5.57))
-        ok = (st == "SUCCEEDED" and m["arr_err"] <= 0.28 and m["spin_flips"] <= 2)
+        ok = (st == "SUCCEEDED" and m["arr_err"] <= 0.28 and m["spin_flips"] <= 2 and m["vx_drops"] <= 1)
         results.append({"id": "S7_1801_1814", "pass": ok, "status": st, "dur_s": round(dur, 1), **m})
         print(f"[S7 ->1814]   {'PASS' if ok else 'FAIL'} {results[-1]}", flush=True)
+
+        # ---- Scenario 8: Today's Exact 1801 Stutter Route via tour_bridge (Stage-0 pre-align + zero mid-walk drops) ----
+        node.teleport(1.68, -1.97, math.radians(-100.0))
+        ok_cmd, cmd_msg = node.run_tour_command(
+            "navigate_pose",
+            json.dumps({"x": 6.97, "y": 1.79, "yaw": 0.0, "label": "S8_Ep15_repro"}),
+        )
+        dur, smp = node.record_while_active(timeout_s=75.0, min_wait_s=5.0)
+        m = _analyze_samples(smp, (1.68, -1.97), (6.97, 1.79))
+        # Must arrive cleanly, path_len <= 9.0m (was 13.5m!), and vx_drops <= 1 (final arrival stop only; was 15!)
+        ok = (ok_cmd and m["arr_err"] <= 0.30 and m["path_len"] <= 9.0 and m["vx_drops"] <= 1 and m["spin_flips"] <= 1)
+        results.append({"id": "S8_ep15_1801", "pass": ok, "status": "SUCCEEDED" if ok else cmd_msg, "dur_s": round(dur, 1), **m})
+        print(f"[S8 Ep15Fix]  {'PASS' if ok else 'FAIL'} {results[-1]}", flush=True)
+
+        # ---- Scenario 9: Full 360-deg In-Place Rotation via tour_bridge ----
+        node.teleport(4.00, 0.00, 0.0)
+        ok_cmd, cmd_msg = node.run_tour_command("turn_body", json.dumps({"angle_deg": 360.0}))
+        dur, smp = node.record_while_active(timeout_s=35.0, min_wait_s=5.0)
+        dyaw_deg = math.degrees(
+            sum(math.remainder(smp[i]["yaw"] - smp[i - 1]["yaw"], math.tau) for i in range(1, len(smp)))
+        )
+        ok = (ok_cmd and 350.0 <= dyaw_deg <= 370.0)
+        results.append(
+            {
+                "id": "S9_turn_360",
+                "pass": ok,
+                "status": "SUCCEEDED" if ok else cmd_msg,
+                "dur_s": round(dur, 1),
+                "turned_deg": round(dyaw_deg, 1),
+            }
+        )
+        print(f"[S9 Turn360]  {'PASS' if ok else 'FAIL'} {results[-1]}", flush=True)
 
         # ---- Check 10Hz Blackbox CSV ----
         bb_path = os.environ.get("G1_BENCH_BLACKBOX_CSV", "/tmp/g1_bench_blackbox.csv")

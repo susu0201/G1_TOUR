@@ -289,13 +289,24 @@ def _interpolate_pose(
     return (x, y, z, r, p, yaw)
 
 
+def _open_sqlite_ro(db_path: Path, timeout: float = 2.0) -> sqlite3.Connection:
+    """Open a ROS 2 sqlite3 .db3 bag read-only, falling back to immutable=1 for ro mounts with -wal."""
+    resolved = db_path.resolve()
+    try:
+        conn = sqlite3.connect(f"file:{resolved}?mode=ro", uri=True, timeout=timeout)
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        return conn
+    except sqlite3.OperationalError:
+        return sqlite3.connect(f"file:{resolved}?mode=ro&immutable=1", uri=True, timeout=timeout)
+
+
 def has_valid_sqlite_bag(bag_path: Path) -> bool:
     """Return True if bag_path contains at least one readable ROS 2 sqlite3 .db3 with topics/messages."""
     db_files = sorted(bag_path.glob("*.db3"))
     if not db_files:
         return False
     try:
-        with closing(sqlite3.connect(f"file:{db_files[0].resolve()}?mode=ro", uri=True, timeout=0.5)) as conn:
+        with closing(_open_sqlite_ro(db_files[0], timeout=0.5)) as conn:
             row = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('topics', 'messages')"
             ).fetchall()
@@ -313,11 +324,14 @@ class IsolatedBagReplayEngine:
     _ODOM_PRIORITY = (
         "/Odometry",
         "/odometry",
+        "/unitree/slam_mapping/odom",
         "/slam/localized_odom",
         "/slam/localization/odometry",
         "/slam/mapping/odometry",
         "/slam/lidar_loc",
         "/slam/lidar_odom",
+        "/dog_odom",
+        "/state_estimator/odom_pelvis",
         "/odom",
     )
 
@@ -363,7 +377,7 @@ class IsolatedBagReplayEngine:
         topic_counts: Dict[str, int] = {}
         topic_ids_per_db: List[Dict[str, int]] = []
         for db in db_files:
-            with closing(sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True, timeout=2.0)) as conn:
+            with closing(_open_sqlite_ro(db, timeout=2.0)) as conn:
                 tmap: Dict[str, int] = {}
                 for tid, name in conn.execute("SELECT id, name FROM topics"):
                     cnt = int(conn.execute("SELECT COUNT(*) FROM messages WHERE topic_id=?", (tid,)).fetchone()[0] or 0)
@@ -371,22 +385,41 @@ class IsolatedBagReplayEngine:
                     topic_counts[str(name)] = topic_counts.get(str(name), 0) + cnt
                 topic_ids_per_db.append(tmap)
 
-        # Pick LiDAR + Pose pair cleanly
+        # Pick LiDAR + Pose pair cleanly (supports both Unitree G1 MID-360 and AgiBot X2 bags)
         has_registered = topic_counts.get("/cloud_registered", 0) > 0 and topic_counts.get("/Odometry", 0) > 0
+        has_unitree_slam = (
+            topic_counts.get("/unitree/slam_mapping/points", 0) > 0
+            and topic_counts.get("/unitree/slam_mapping/odom", 0) > 0
+        )
         if has_registered:
             lidar_topic = "/cloud_registered"
             odom_topic = "/Odometry"
             is_chest = False
+        elif has_unitree_slam:
+            lidar_topic = "/unitree/slam_mapping/points"
+            odom_topic = "/unitree/slam_mapping/odom"
+            is_chest = False
         else:
             if topic_counts.get("/aima/hal/sensor/lidar_chest_front/lidar_pointcloud", 0) > 0:
                 lidar_topic = "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud"
+                is_chest = True
             elif topic_counts.get("/aima/hal/sensor/lidar_chest_front/lidar_pointcloud_down_sampling", 0) > 0:
                 lidar_topic = "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud_down_sampling"
+                is_chest = True
+            elif topic_counts.get("/utlidar/cloud_livox_mid360", 0) > 0:
+                lidar_topic = "/utlidar/cloud_livox_mid360"
+                is_chest = False
+            elif topic_counts.get("/unitree/slam_mapping/points", 0) > 0:
+                lidar_topic = "/unitree/slam_mapping/points"
+                is_chest = False
             elif topic_counts.get("/cloud_registered", 0) > 0:
                 lidar_topic = "/cloud_registered"
+                is_chest = False
+            elif topic_counts.get("/g1/obstacles_cloud", 0) > 0:
+                lidar_topic = "/g1/obstacles_cloud"
+                is_chest = False
             else:
                 raise ValueError("数据包中未包含可回放的激光雷达点云话题")
-            is_chest = lidar_topic != "/cloud_registered"
 
             odom_topic = ""
             for cand in self._ODOM_PRIORITY:
@@ -400,7 +433,7 @@ class IsolatedBagReplayEngine:
         lidar_index: List[Tuple[int, int, int]] = []
         for db_idx, db in enumerate(db_files):
             tmap = topic_ids_per_db[db_idx]
-            with closing(sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True, timeout=4.0)) as conn:
+            with closing(_open_sqlite_ro(db, timeout=4.0)) as conn:
                 if odom_topic and odom_topic in tmap:
                     otid = tmap[odom_topic]
                     if odom_topic == "/tf":
@@ -496,10 +529,7 @@ class IsolatedBagReplayEngine:
     def _run_loop(self) -> None:
         conns: List[sqlite3.Connection] = []
         try:
-            conns = [
-                sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True, timeout=4.0)
-                for db in self._db_files
-            ]
+            conns = [_open_sqlite_ro(db, timeout=4.0) for db in self._db_files]
             idx = 0
             total = len(self._lidar_index)
             if total == 0:

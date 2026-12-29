@@ -216,6 +216,23 @@ def main() -> None:
     from sensor_msgs.msg import Imu, PointCloud2
 
     port = int(sys.argv[1]) if len(sys.argv) >= 2 else 19521
+    depth_pub = None
+    if os.environ.get("G1_D435_DEPTH_ENABLE", "1").strip().lower() not in ("0", "false", "no", "off"):
+        try:
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            from g1_d435i_depth import D435iDepthUdpPublisher  # type: ignore
+
+            depth_pub = D435iDepthUdpPublisher(
+                device=os.environ.get("G1_DEPTH_VIDEO_DEV", "/dev/video0"),
+                target_host="127.0.0.1",
+                target_port=int(os.environ.get("G1_D435_UDP_PORT", "19523")),
+                target_hz=float(os.environ.get("G1_D435_DEPTH_HZ", "10.0")),
+            )
+            depth_pub.start()
+        except Exception as exc:
+            print(f"[g1_pc2_sensor_stream] D435i depth publisher disabled ({exc})", flush=True)
     rclpy.init(args=None)
     node = Node("g1_pc2_sensor_stream")
     streamer = SensorStreamer(port=port)
@@ -228,6 +245,8 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if depth_pub is not None:
+            depth_pub.stop()
         streamer.close()
         node.destroy_node()
         if rclpy.ok():

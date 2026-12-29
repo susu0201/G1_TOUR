@@ -39,6 +39,7 @@ rsync -av --exclude 'logs' --exclude 'tracker' --exclude 'g1_pc2_vel_bridge' --e
 rsync -av --exclude '__pycache__' --exclude '*.pyc' \
   "${ROOT}/ros2_ws/src/agibot_x2_interfaces" \
   "${ROOT}/ros2_ws/src/g1_tour_bridge" \
+  "${ROOT}/ros2_ws/src/fast_lio" \
   "${ROOT}/ros2_ws/src/agibot_x2_hal" \
   "${ROOT}/ros2_ws/src/tour_guide_fsm" \
   "${ROOT}/ros2_ws/src/tour_guide_bringup" \

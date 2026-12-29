@@ -100,7 +100,7 @@ TOUR_FUNCTION_TOOLS: List[Dict[str, Any]] = [
         "name": "turn_body",
         "description": (
             "Rotate the robot body in place safely when the user explicitly asks to turn left/right/around "
-            "(+angle_deg left, -angle_deg right; default clamped [-90, 90] deg, up to [-360, 360] deg when unbounded_motion is enabled). "
+            "(+angle_deg left, -angle_deg right; supports full [-360, 360] deg in-place rotation). "
             "Subject to locomotion unlock & hardware safety."
         ),
         "parameters": {"angle_deg": "number: Relative yaw angle in degrees (+left, -right)."},

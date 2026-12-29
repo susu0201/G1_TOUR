@@ -33,7 +33,8 @@ def _sanitize_tool_call_bounds(
     max_fwd = 15.0 if unbounded else 1.0
     max_back = 5.0 if unbounded else 0.6
     max_lat = 5.0 if unbounded else 0.4
-    max_turn = 360.0 if unbounded else 180.0
+    # In-place rotation does not translate the robot; allow full [-360, +360] deg by default
+    max_turn = 360.0
     for tc in tool_calls:
         args = dict(tc.arguments or {})
         if tc.name == "move_relative":

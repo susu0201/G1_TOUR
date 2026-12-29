@@ -204,6 +204,7 @@ class _CacheEntry:
     body: bytes
     content_type: str
     headers: Dict[str, str]
+    stale_until_mono: float = 0.0
 
 
 class _MjpegChannel:
@@ -395,11 +396,14 @@ def create_gateway_app(
     session.mount("https://", adapter)
 
     state_lock = threading.RLock()
+    offline_fail_threshold = max(1, int(os.environ.get("GATEWAY_OFFLINE_FAIL_THRESHOLD", "3") or "3"))
     state: Dict[str, Any] = {
         "robot_url": robot_url.strip().rstrip("/") if robot_url else "",
         "robot_ip": "",
         "robot_online": False,
         "offline_reason": "robot_not_configured" if not robot_url else "not_probed",
+        "consecutive_failures": 0,
+        "last_ok_mono": -1e9,
         "last_probe_mono": -1e9,
         "last_discovery_mono": -1e9,
         "explicit_robot_url": bool(robot_url and robot_url.strip()),
@@ -469,7 +473,7 @@ def create_gateway_app(
         with cache_lock:
             cache_store.clear()
 
-    def _probe_url_alive(candidate_url: str, timeout: float = 1.2) -> Tuple[bool, str]:
+    def _probe_url_alive(candidate_url: str, timeout: Any = (1.8, 3.0)) -> Tuple[bool, str]:
         if not candidate_url:
             return False, "robot_not_configured"
         try:
@@ -546,6 +550,48 @@ def create_gateway_app(
         with state_lock:
             return str(state["robot_url"] or "") if state["robot_online"] else ""
 
+    def _mark_online(url: str = "", ip: str = "") -> None:
+        now_m = time.monotonic()
+        switched = False
+        with state_lock:
+            was_online = bool(state["robot_online"])
+            if url:
+                state["robot_url"] = url
+            if ip:
+                state["robot_ip"] = ip
+            state["robot_online"] = True
+            state["offline_reason"] = ""
+            state["consecutive_failures"] = 0
+            state["last_ok_mono"] = now_m
+            state["last_probe_mono"] = now_m
+            switched = not was_online
+            cur_url = str(state["robot_url"] or "")
+        if switched:
+            print(f"[server_gateway] Robot link ONLINE -> {cur_url}", flush=True)
+
+    def _mark_offline(reason: str, *, force: bool = False) -> bool:
+        now_m = time.monotonic()
+        tripped = False
+        with state_lock:
+            was_online = bool(state["robot_online"])
+            fails = int(state.get("consecutive_failures") or 0) + 1
+            state["consecutive_failures"] = fails
+            state["last_probe_mono"] = now_m
+            if force or not was_online or fails >= offline_fail_threshold:
+                state["robot_online"] = False
+                state["offline_reason"] = reason
+                tripped = was_online
+            else:
+                state["offline_reason"] = f"degraded({fails}/{offline_fail_threshold}):{reason}"
+            is_offline = not bool(state["robot_online"])
+            cur_url = str(state["robot_url"] or "")
+        if tripped:
+            print(
+                f"[server_gateway] Robot link OFFLINE ({cur_url}) after {fails} failure(s): {reason}",
+                flush=True,
+            )
+        return is_offline
+
     def _maybe_discover_and_probe(force: bool = False) -> Tuple[bool, str, str]:
         now = time.monotonic()
         with state_lock:
@@ -562,16 +608,14 @@ def create_gateway_app(
         if cur_url:
             ok, err = _probe_url_alive(cur_url)
             if ok:
-                with state_lock:
-                    state["robot_online"] = True
-                    state["offline_reason"] = ""
-                    state["last_probe_mono"] = time.monotonic()
+                _mark_online(cur_url)
                 return True, cur_url, ""
+            _mark_offline(err, force=False)
             with state_lock:
-                state["robot_online"] = False
-                state["offline_reason"] = err
-                state["last_probe_mono"] = time.monotonic()
-            reason = err
+                online = bool(state["robot_online"])
+                reason = str(state["offline_reason"] or err)
+            if online:
+                return True, cur_url, reason
 
         if enable_auto_discover and (force or (now - last_disc) >= 3.0):
             with state_lock:
@@ -584,26 +628,15 @@ def create_gateway_app(
                     if disc_ip and disc_ip not in ("127.0.0.1", "::1", "localhost"):
                         cand_url = f"http://{disc_ip}:{int(console_port)}"
                         if (not cur_url and not explicit) or (cand_url != cur_url):
-                            ok, _ = _probe_url_alive(cand_url, timeout=1.2)
+                            ok, _ = _probe_url_alive(cand_url, timeout=(1.5, 2.5))
                             if ok:
-                                with state_lock:
-                                    state["robot_url"] = cand_url
-                                    state["robot_ip"] = disc_ip
-                                    state["robot_online"] = True
-                                    state["offline_reason"] = ""
-                                    state["last_probe_mono"] = time.monotonic()
+                                _mark_online(cand_url, disc_ip)
                                 return True, cand_url, ""
             except Exception:
                 pass
 
         with state_lock:
             return bool(state["robot_online"]), str(state["robot_url"] or ""), str(state["offline_reason"] or "")
-
-    def _mark_offline(reason: str) -> None:
-        with state_lock:
-            state["robot_online"] = False
-            state["offline_reason"] = reason
-            state["last_probe_mono"] = time.monotonic()
 
     def _offline_error_response(robot_target: str) -> tuple[Response, int]:
         return (
@@ -626,16 +659,20 @@ def create_gateway_app(
         *,
         robot_base: str,
         query_string: str = "",
-        timeout: float = 3.5,
+        timeout: Any = (2.0, 5.0),
+        stale_grace_s: float = 0.0,
     ) -> Tuple[Optional[bytes], int, str, Dict[str, str], str]:
         now = time.monotonic()
         wait_ev: Optional[threading.Event] = None
+        stale_ent: Optional[_CacheEntry] = None
         is_leader = False
         with cache_lock:
             ent = cache_store.get(cache_key)
             if ent is not None and now < ent.expires_mono:
                 cache_stats["hits"] += 1
                 return ent.body, ent.status_code, ent.content_type, dict(ent.headers), ""
+            if ent is not None and now < ent.stale_until_mono:
+                stale_ent = ent
             wait_ev = inflight.get(cache_key)
             if wait_ev is None:
                 wait_ev = threading.Event()
@@ -643,7 +680,8 @@ def create_gateway_app(
                 is_leader = True
 
         if not is_leader and wait_ev is not None:
-            wait_ev.wait(timeout=min(5.0, timeout + 1.0))
+            wait_s = float(timeout[1] if isinstance(timeout, tuple) else timeout)
+            wait_ev.wait(timeout=min(6.0, wait_s + 1.0))
             with cache_lock:
                 cache_stats["coalesced"] += 1
                 ent = cache_store.get(cache_key)
@@ -659,26 +697,36 @@ def create_gateway_app(
             ctype = resp.headers.get("Content-Type", "application/octet-stream")
             resp_headers = _filter_headers(resp.headers)
             body = resp.content
+            if resp.status_code < 500:
+                _mark_online(robot_base)
             if resp.status_code == 200:
                 now_put = time.monotonic()
+                exp_mono = now_put + float(ttl_s)
+                stale_mono = exp_mono + max(0.0, float(stale_grace_s))
                 with cache_lock:
                     cache_stats["misses"] += 1
-                    expired = [k for k, v in cache_store.items() if v.expires_mono <= now_put]
+                    expired = [k for k, v in cache_store.items() if max(v.expires_mono, v.stale_until_mono) <= now_put]
                     for k in expired:
                         cache_store.pop(k, None)
                     while len(cache_store) >= _MAX_CACHE_ENTRIES:
                         oldest_k = min(cache_store.items(), key=lambda kv: kv[1].expires_mono)[0]
                         cache_store.pop(oldest_k, None)
                     cache_store[cache_key] = _CacheEntry(
-                        expires_mono=now_put + float(ttl_s),
+                        expires_mono=exp_mono,
                         status_code=resp.status_code,
                         body=body,
                         content_type=ctype,
                         headers=resp_headers,
+                        stale_until_mono=stale_mono,
                     )
             return body, resp.status_code, ctype, resp_headers, ""
         except requests.RequestException as exc:
-            _mark_offline(f"upstream_error:{type(exc).__name__}")
+            # Heavy background GETs (pointcloud/costmap/grid) must not flap the whole console offline on one hiccup
+            is_now_offline = _mark_offline(f"upstream_error:{type(exc).__name__}", force=False)
+            if stale_ent is not None and not is_now_offline:
+                hdrs = dict(stale_ent.headers)
+                hdrs["X-Gateway-Stale"] = "1"
+                return stale_ent.body, stale_ent.status_code, stale_ent.content_type, hdrs, ""
             return None, 503, "application/json", {}, str(exc)
         finally:
             with cache_lock:
@@ -815,6 +863,7 @@ def create_gateway_app(
         online, r_url, reason = _maybe_discover_and_probe()
         with state_lock:
             r_ip = str(state["robot_ip"] or "")
+            c_fails = int(state.get("consecutive_failures") or 0)
         with cache_lock:
             cstats = dict(cache_stats)
         with refine_lock:
@@ -832,6 +881,7 @@ def create_gateway_app(
                 "robot_url": r_url,
                 "robot_ip": r_ip,
                 "offline_reason": reason,
+                "consecutive_failures": c_fails,
                 "brain_url": brain_base,
                 "speech_url": speech_base,
                 "vision_url": vision_base,
@@ -1245,7 +1295,13 @@ def create_gateway_app(
     # Coalesced High-Frequency Telemetry & Maps
     # ------------------------------------------------------------------
 
-    def _handle_coalesced_or_offline(path: str, ttl_s: float) -> Response:
+    def _handle_coalesced_or_offline(
+        path: str,
+        ttl_s: float,
+        *,
+        stale_grace_s: float = 0.0,
+        timeout: Any = (2.0, 5.0),
+    ) -> Response:
         qs = request.query_string.decode("utf-8", errors="replace")
         ck_qs = _canonical_cache_qs(qs)
         if path == "/api/status":
@@ -1254,13 +1310,15 @@ def create_gateway_app(
             if direct_url:
                 ck = f"{path}?{ck_qs}"
                 body, code, ctype, r_headers, err = _coalesced_get(
-                    ck, path, ttl_s, robot_base=direct_url, query_string=qs
+                    ck,
+                    path,
+                    ttl_s,
+                    robot_base=direct_url,
+                    query_string=qs,
+                    timeout=timeout,
+                    stale_grace_s=stale_grace_s,
                 )
                 if body is not None and code < 500:
-                    with state_lock:
-                        state["robot_online"] = True
-                        state["offline_reason"] = ""
-                        state["last_probe_mono"] = time.monotonic()
                     if "application/json" in ctype.lower():
                         try:
                             parsed = json.loads(body.decode("utf-8"))
@@ -1278,7 +1336,13 @@ def create_gateway_app(
         if online and r_url:
             ck = f"{path}?{ck_qs}"
             body, code, ctype, r_headers, err = _coalesced_get(
-                ck, path, ttl_s, robot_base=r_url, query_string=qs
+                ck,
+                path,
+                ttl_s,
+                robot_base=r_url,
+                query_string=qs,
+                timeout=timeout,
+                stale_grace_s=stale_grace_s,
             )
             if body is not None and code < 500:
                 if path == "/api/status" and "application/json" in ctype.lower():
@@ -1326,39 +1390,39 @@ def create_gateway_app(
 
     @app.route("/api/status", methods=["GET"])
     def proxy_status() -> Response:
-        return _handle_coalesced_or_offline("/api/status", 0.35)
+        return _handle_coalesced_or_offline("/api/status", 0.40, stale_grace_s=2.5, timeout=(1.8, 4.0))
 
     @app.route("/api/slam/monitor", methods=["GET"])
     @app.route("/api/slam/status", methods=["GET"])
     def proxy_slam_monitor() -> Response:
-        return _handle_coalesced_or_offline(request.path, 0.45)
+        return _handle_coalesced_or_offline(request.path, 0.70, stale_grace_s=4.0, timeout=(2.0, 4.5))
 
     @app.route("/api/slam/pointcloud.bin", methods=["GET"])
     @app.route("/api/slam/pointcloud", methods=["GET"])
     def proxy_slam_pointcloud() -> Response:
-        return _handle_coalesced_or_offline(request.path, 0.45)
+        return _handle_coalesced_or_offline(request.path, 0.85, stale_grace_s=5.0, timeout=(2.0, 5.5))
 
     @app.route("/api/slam/grid.png", methods=["GET"])
     def proxy_slam_grid_png() -> Response:
-        return _handle_coalesced_or_offline("/api/slam/grid.png", 0.8)
+        return _handle_coalesced_or_offline("/api/slam/grid.png", 1.50, stale_grace_s=8.0, timeout=(2.0, 5.5))
 
     @app.route("/api/slam/costmap.png", methods=["GET"])
     def proxy_slam_costmap_root_png() -> Response:
-        return _handle_coalesced_or_offline("/api/slam/costmap.png", 0.8)
+        return _handle_coalesced_or_offline("/api/slam/costmap.png", 1.20, stale_grace_s=6.0, timeout=(2.0, 5.5))
 
     @app.route("/api/slam/costmap/<layer>.png", methods=["GET"])
     def proxy_slam_costmap_png(layer: str) -> Response:
-        return _handle_coalesced_or_offline(f"/api/slam/costmap/{layer}.png", 0.8)
+        return _handle_coalesced_or_offline(f"/api/slam/costmap/{layer}.png", 1.20, stale_grace_s=6.0, timeout=(2.0, 5.5))
 
     @app.route("/api/mapping/maps", methods=["GET"])
     @app.route("/api/slam/maps", methods=["GET"])
     def proxy_slam_maps() -> Response:
-        return _handle_coalesced_or_offline(request.path, 0.8)
+        return _handle_coalesced_or_offline(request.path, 1.50, stale_grace_s=6.0)
 
     @app.route("/api/mapping/bags", methods=["GET"])
     @app.route("/api/slam/bags", methods=["GET"])
     def proxy_slam_bags() -> Response:
-        return _handle_coalesced_or_offline(request.path, 0.8)
+        return _handle_coalesced_or_offline(request.path, 1.50, stale_grace_s=6.0)
 
     # ------------------------------------------------------------------
     # Catch-All Transparent Proxy & Offline Control Guard
@@ -1376,8 +1440,9 @@ def create_gateway_app(
             _clear_gateway_cache()
 
         online, r_url, _ = _maybe_discover_and_probe()
+        is_ctrl = _is_robot_control_mutation(api_path, request.method)
 
-        if _is_robot_control_mutation(api_path, request.method) and (not online or not r_url):
+        if is_ctrl and not r_url:
             return _offline_error_response(r_url)
 
         fwd_headers = _filter_headers(request.headers)
@@ -1386,13 +1451,15 @@ def create_gateway_app(
             trace_id = f"tr_{uuid.uuid4().hex[:12]}"
         if trace_id:
             fwd_headers["X-Trace-Id"] = trace_id
-        if online and r_url:
+        # Control mutations (pause/estop/nav/teleop) always attempt direct forward when r_url is known,
+        # so a transient background-poll timeout never locks out emergency/navigation controls.
+        if (online or is_ctrl) and r_url:
             full_url = f"{r_url.rstrip('/')}{api_path}"
             if qs:
                 full_url = f"{full_url}?{qs}"
             is_stream = api_path in _STREAMING_PATHS
             try:
-                proxy_timeout: Any = (3.0, 90.0) if (is_stream or _is_slow_rpc(api_path)) else 10.0
+                proxy_timeout: Any = (3.0, 90.0) if (is_stream or _is_slow_rpc(api_path)) else ((2.5, 8.0) if is_ctrl else (2.5, 10.0))
                 req_data = request.get_data() if request.method != "GET" else None
                 resp = session.request(
                     method=request.method,
@@ -1402,6 +1469,8 @@ def create_gateway_app(
                     timeout=proxy_timeout,
                     stream=is_stream,
                 )
+                if resp.status_code < 500:
+                    _mark_online(r_url)
                 out_headers = _filter_headers(resp.headers)
                 if trace_id:
                     out_headers["X-Trace-Id"] = trace_id
@@ -1422,6 +1491,7 @@ def create_gateway_app(
                     )
                 return Response(resp.content, status=resp.status_code, headers=out_headers)
             except requests.Timeout as exc:
+                _mark_offline(f"upstream_timeout:{type(exc).__name__}", force=False)
                 return (
                     jsonify(
                         {
@@ -1434,8 +1504,8 @@ def create_gateway_app(
                     504,
                 )
             except requests.RequestException as exc:
-                _mark_offline(f"upstream_error:{type(exc).__name__}")
-                if _is_robot_control_mutation(api_path, request.method) or request.method != "GET":
+                _mark_offline(f"upstream_error:{type(exc).__name__}", force=is_ctrl)
+                if is_ctrl or request.method != "GET":
                     return _offline_error_response(r_url)
 
         if _is_robot_control_mutation(api_path, request.method):

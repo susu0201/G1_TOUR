@@ -62,6 +62,7 @@ def generate_launch_description() -> LaunchDescription:
     default_params = os.path.join(g1_share, "config", "nav2_g1_params.yaml")
     default_bt_xml = os.path.join(g1_share, "config", "g1_nav_bt.xml")
     default_map_yaml = _resolve_default_map_yaml(repo_root)
+    active_map_dir = os.path.dirname(default_map_yaml)
     default_pc2_host = os.environ.get("PC2_HOST", "192.168.1.50")
     default_pc2_media_url = os.environ.get("PC2_MEDIA_URL", f"http://{default_pc2_host}:19522")
     default_blackbox_csv = os.environ.get(
@@ -74,17 +75,27 @@ def generate_launch_description() -> LaunchDescription:
         if os.path.isfile(os.path.join(repo_root, "pc2_g1", "as2", "tracker"))
         else "/home/swf/ROBOT/from_4090/g1-nav2-20261218/tracker",
     )
+    active_planes_cand = os.path.join(active_map_dir, "planes")
     default_as2_planes_file = os.environ.get(
         "AS2_PLANES_FILE",
-        os.path.join(repo_root, "data", "as2", "planes")
-        if os.path.isfile(os.path.join(repo_root, "data", "as2", "planes"))
-        else "/home/swf/ROBOT/from_4090/g1-nav2-20261218/planes",
+        active_planes_cand
+        if os.path.isfile(active_planes_cand)
+        else (
+            os.path.join(repo_root, "data", "as2", "planes")
+            if os.path.isfile(os.path.join(repo_root, "data", "as2", "planes"))
+            else "/home/swf/ROBOT/from_4090/g1-nav2-20261218/planes"
+        ),
     )
+    active_pcd_cand = os.path.join(active_map_dir, "map.pcd")
     default_as2_map_pcd = os.environ.get(
         "AS2_MAP_PCD",
-        os.path.join(repo_root, "data", "as2", "explore_1201_0551", "map.pcd")
-        if os.path.isfile(os.path.join(repo_root, "data", "as2", "explore_1201_0551", "map.pcd"))
-        else "/home/swf/ROBOT/from_4090/robot_console_data/maps/explore_1201_0551/map.pcd",
+        active_pcd_cand
+        if os.path.isfile(active_pcd_cand)
+        else (
+            os.path.join(repo_root, "data", "as2", "explore_1201_0551", "map.pcd")
+            if os.path.isfile(os.path.join(repo_root, "data", "as2", "explore_1201_0551", "map.pcd"))
+            else "/home/swf/ROBOT/from_4090/robot_console_data/maps/explore_1201_0551/map.pcd"
+        ),
     )
     default_as2_reg_dir = os.environ.get(
         "AS2_REG_DIR",

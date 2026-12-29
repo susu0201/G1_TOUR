@@ -62,6 +62,9 @@ stop_processes() {
       pkill -f '[g]1_as2_localizer' 2>/dev/null || true
       pkill -f '[g]1_cmd_vel_bridge' 2>/dev/null || true
       pkill -f '[g]1_tour_bridge' 2>/dev/null || true
+      pkill -f '[g]1_sensor_bridge' 2>/dev/null || true
+      pkill -f '[f]ast_lio_g1.launch.py' 2>/dev/null || true
+      pkill -f '[f]astlio_mapping' 2>/dev/null || true
       pkill -f '[n]av2_' 2>/dev/null || true
       pkill -f '[c]omponent_container' 2>/dev/null || true
       pkill -f '[m]ap_server' 2>/dev/null || true

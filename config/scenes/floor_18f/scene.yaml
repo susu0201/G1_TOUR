@@ -2,7 +2,7 @@ floor_name: 18F_Research_Lab
 scene_id: floor_18f
 description: 18F 科研实验室导览场景（待建图与真实资料绑定）
 map_source: svg_18f
-active_map_name: 18F_edit
+active_map_name: 18F_editv2
 map_frame: map
 world_to_map:
   calibrated: true

@@ -706,7 +706,7 @@ _TEXT_TOOL_PROTOCOL_BASE = (
 - switch_audience_level: {{"audience_level": "brief"|"standard"|"expert"}}
 - get_robot_status: {{}}
 - locate_object: {{"object_name": "要查找的物体名，如 灭火器 / 椅子 / 人", "prompt_en": "可选英文名"}}
-- turn_body: {{"angle_deg": -90~90 (解除限距后 -360~360)}}（+左转/-右转）
+- turn_body: {{"angle_deg": -360~360}}（+左转/-右转，原地转向支持完整一圈 360°）
 - move_relative: {{"dx_m": -0.6~1.0 (解除限距后 -5.0~15.0), "dy_m": -0.4~0.4 (解除限距后 -5.0~5.0)}}（+前/-后，+左/-右）
 - approach_object: {{"object_name": "目标物体", "stop_distance_m": 1.0, "prompt_en": "可选英文名"}}
 - stop_motion: {{}}

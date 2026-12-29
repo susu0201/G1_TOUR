@@ -769,6 +769,9 @@ class SlamBridgeMixin:
 
         if self._ros is None:
             return
+        if os.environ.get("ROBOT_TYPE", "").strip().lower() == "g1":
+            # Unitree G1 uses g1_as2_localizer for boot-time localization; never auto-spawn FAST-LIO2 mapping.
+            return
         if os.environ.get("X2_AUTO_START_ODOM", "1").strip().lower() in ("0", "false", "off", "no"):
             return
         mon = getattr(self, "slam_monitor", None)

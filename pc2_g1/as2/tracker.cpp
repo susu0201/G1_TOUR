@@ -4,8 +4,12 @@
 using Clock=std::chrono::steady_clock;
 double elapsed(Clock::time_point s){return std::chrono::duration<double,std::milli>(Clock::now()-s).count();}
 // From STEP08.3.5 guard.cpp. Input AS2 scan stream via stdin. No ROS interfaces.
-// Usage: tracker <seed_file> [planes_file] [warmup_sec]
+// Usage: tracker <seed_file> [planes_file] [warmup_sec] [fault_sec]
+// Optional env:
+//   AS2_GROUND_PLANE="a,b,c"   (default: 0.03181,-0.0028126,-0.56926)
+//   AS2_LIDAR_HEIGHT="1.22"    (nominal MID-360 height above floor, m)
 #include <Eigen/Dense>
+#include <cstdio>
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -24,35 +28,51 @@ struct Pt{V a,n;double plan;};
 inline M rot(const V& v){double d=v.norm();if(d<1e-10)return M::Identity();return Eigen::AngleAxisd(d,v/d).toRotationMatrix();}
 inline V logrot(M r){Eigen::AngleAxisd a(r);return a.axis()*a.angle();}
 struct Grid{
- static constexpr int X=650,Y=675,Z=76;
+ int X=650,Y=675,Z=76;
  static constexpr double h=.08;
+ V origin=V(-21,-40,-2.2);
+ V bmin=V::Zero(),bmax=V::Zero();
  vector<int> id;vector<Pt> points;
- inline int at(int x,int y,int z){return (x*Y+y)*Z+z;}
- inline Eigen::Vector3i pixel(const V& p){return ((p+V(21,40,2.2))/h).array().floor().cast<int>();}
- inline int get(const V& p){
+ inline int at(int x,int y,int z) const {return (x*Y+y)*Z+z;}
+ inline Eigen::Vector3i pixel(const V& p) const {return ((p-origin)/h).array().floor().cast<int>();}
+ inline int get(const V& p) const {
   auto c=pixel(p);
-  if((unsigned)c.x()>=X || (unsigned)c.y()>=Y || (unsigned)c.z()>=Z)return -1;
+  if((unsigned)c.x()>=(unsigned)X || (unsigned)c.y()>=(unsigned)Y || (unsigned)c.z()>=(unsigned)Z)return -1;
   return id[at(c.x(),c.y(),c.z())];
  }
  void load(const string& planes_path){
-  id.assign(X*Y*Z,-1);vector<float> best(id.size(),.34*.34);
   ifstream f(planes_path,ios::binary); MapPt q;
+  points.clear();
   while(f.read((char*)&q,sizeof(q))){
+   if(!isfinite(q.xyz[0])||!isfinite(q.xyz[1])||!isfinite(q.xyz[2]))continue;
    Pt pt={V(q.xyz[0],q.xyz[1],q.xyz[2]),V(q.n[0],q.n[1],q.n[2]),q.plan};
-   int k=points.size();points.push_back(pt);
-   auto c=pixel(pt.a);V v=(pt.a+V(21,40,2.2))-V::Constant(h*.5);
+   if(points.empty()){bmin=bmax=pt.a;}
+   else{bmin=bmin.cwiseMin(pt.a);bmax=bmax.cwiseMax(pt.a);}
+   points.push_back(pt);
+  }
+  if(points.empty())throw runtime_error("planes:" + planes_path);
+  // Dynamic bounds cover arbitrary map origins/extents while keeping 0.08m resolution
+  origin=bmin-V(1.2,1.2,0.8);
+  V span=(bmax-bmin)+V(2.4,2.4,1.6);
+  X=clamp(int(ceil(span.x()/h)),16,1200);
+  Y=clamp(int(ceil(span.y()/h)),16,1200);
+  Z=clamp(int(ceil(span.z()/h)),16,160);
+  id.assign(size_t(X)*size_t(Y)*size_t(Z),-1);
+  vector<float> best(id.size(),.34f*.34f);
+  for(int k=0;k<int(points.size());k++){
+   const auto& pt=points[k];
+   auto c=pixel(pt.a);V v=(pt.a-origin)-V::Constant(h*.5);
    for(int i=max(0,c.x()-4);i<=min(X-1,c.x()+4);i++){
     double dx=v.x()-i*h;
     for(int j=max(0,c.y()-4);j<=min(Y-1,c.y()+4);j++){
      double dy=v.y()-j*h,r=dx*dx+dy*dy;if(r>.116)continue;
      for(int l=max(0,c.z()-4);l<=min(Z-1,c.z()+4);l++){
       double dz=v.z()-l*h,ds=r+dz*dz;int ix=at(i,j,l);
-      if(ds<best[ix]){best[ix]=ds;id[ix]=k;}
+      if(ds<best[ix]){best[ix]=float(ds);id[ix]=k;}
      }
     }
    }
   }
-  if(points.empty())throw runtime_error("planes:" + planes_path);
  }
 };
 struct Stats{int n=0,good=0,total=0;double h=0;};
@@ -129,19 +149,27 @@ struct Patch{
 struct Forward{
  static constexpr double h=.125;
  static constexpr int radius=92,cc=86,SZ=2*radius+1;
- cv::Mat atlas=cv::Mat(896,896,CV_32FC3,cv::Scalar(0,0,0)),prior,unary;
+ cv::Mat atlas,prior,unary;
+ double atlas_ox=-44.0,atlas_oy=-65.0;
+ double pa=.03181,pb=-.0028126,pc=-.56926,lidar_h=1.22;
  deque<vector<V>> past;
  V est=V::Zero(),prev=V::Zero(),peak=V::Zero(),pending=V::Zero();
  M tilt=M::Identity();bool first=true;
  double gap=1,score=0;
  int votes=0,bad=0,streak=0,state=0,weak=0;
  Grid& grid;
- int band(double z){return z<=.24||z>2.59?-1:(z<.88?0:z<1.68?1:2);}
- double height(V x){return .03181*x[0]-.0028126*x[1]-.56926;}
- Forward(Grid& g):grid(g){
+ int band(double z) const {return z<=.24||z>2.59?-1:(z<.88?0:z<1.68?1:2);}
+ double height(V x) const {return pa*x[0]+pb*x[1]+pc;}
+ Forward(Grid& g,double a,double b,double c,double lh):pa(a),pb(b),pc(c),lidar_h(lh),grid(g){
+  int pad=cc+radius+8;
+  atlas_ox=g.bmin.x()-pad*h;
+  atlas_oy=g.bmin.y()-pad*h;
+  int cols=clamp(int(ceil((g.bmax.x()-g.bmin.x())/h))+2*pad,2*pad+16,1600);
+  int rows=clamp(int(ceil((g.bmax.y()-g.bmin.y())/h))+2*pad,2*pad+16,1600);
+  atlas=cv::Mat(rows,cols,CV_32FC3,cv::Scalar(0,0,0));
   for(auto& p:g.points){
    auto x=p.a;
-   int u=floor((x[0]+44)/h),v=floor((x[1]+65)/h),j=band(x.z()-height(x));
+   int u=int(floor((x[0]-atlas_ox)/h)),v=int(floor((x[1]-atlas_oy)/h)),j=band(x.z()-height(x));
    if(j>=0&&u>=0&&v>=0&&u<atlas.cols&&v<atlas.rows)atlas.at<cv::Vec3f>(v,u)[j]=1;
   }
   cv::dilate(atlas,atlas,cv::Mat());
@@ -151,13 +179,13 @@ struct Forward{
  }
  void search(V p){
   cv::Mat obs(2*cc+1,2*cc+1,CV_32FC3,cv::Scalar(0,0,0)),free=obs.clone();
-  int i=floor((p.x()+44)/h),j=floor((p.y()+65)/h);
-  double fx=(p.x()+44)/h-i,fy=(p.y()+65)/h-j;
+  int i=int(floor((p.x()-atlas_ox)/h)),j=int(floor((p.y()-atlas_oy)/h));
+  double fx=(p.x()-atlas_ox)/h-i,fy=(p.y()-atlas_oy)/h-j;
   for(auto& frame:past)for(const V& w:frame){
-   V v=w-p;double z=v.z()-.03181*v.x()+.00281*v.y();
+   V v=w-p;double z=v.z()-pa*v.x()-pb*v.y();
    for(int l=0;l<2;l++){
     double r=l?.79:1.;
-    int x=floor(v.x()*r/h+cc+fx),y=floor(v.y()*r/h+cc+fy),k=band(1.22+z*r);
+    int x=int(floor(v.x()*r/h+cc+fx)),y=int(floor(v.y()*r/h+cc+fy)),k=band(lidar_h+z*r);
     if(k>=0&&x>=0&&y>=0&&x<obs.cols&&y<obs.rows)(l?free:obs).at<cv::Vec3f>(y,x)[k]=1;
    }
   }
@@ -209,6 +237,9 @@ struct Forward{
    S reg;reg<<2.2,2.2,3.,140.,140.,90.;
    S mis;mis<<initial-s,logrot(tilt*u.transpose());
    A.diagonal()+=reg;b+=reg.cwiseProduct(mis);
+   // Gentle local floor-height prior prevents slow idle Z-drift without disturbing 3D LiDAR tracking
+   double z_floor_shift=height(t+s)+lidar_h-t[2];
+   b[2]+=.65*(z_floor_shift-s[2]);A(2,2)+=.65;
    S diff=A.ldlt().solve(b);
    s+=diff.head<3>();u=rot(diff.tail<3>())*u;
    if(diff.norm()<.0007)break;
@@ -227,7 +258,7 @@ struct Forward{
   V orig=est;auto a=align(w,t,est,tilt,5);
   double sep=(peak-est).head<2>().norm();
   if(seq%3==0&&sep>.26&&score>.33){
-   V seed=peak;seed[2]=height(t+seed)+1.22-t[2];
+   V seed=peak;seed[2]=height(t+seed)+lidar_h-t[2];
    auto q=align(w,t,seed,M::Identity(),9);
    if(q.hit>.61 && q.cond>.045 && gap>.21 && score>.39 && q.hit>a.hit+.105 && (q.shift-peak).head<2>().norm()<.57){
     votes=((q.shift-pending).norm()<.50?votes+1:1);pending=q.shift;
@@ -263,14 +294,26 @@ int main(int argc,char** argv){
  double warmup_sec = (argc>=4 && argv[3][0]) ? max(2.0, atof(argv[3])) : 9.1;
  double imu_end_sec = max(1.5, warmup_sec - 0.1);
  int min_imu_samples = max(250, int((imu_end_sec - 0.5) * 140.0));
+ double gp_a=.03181,gp_b=-.0028126,gp_c=-.56926,lidar_h=1.22;
+ if(const char* gp_env=getenv("AS2_GROUND_PLANE")){
+  double a=0,b=0,c=0;
+  if(sscanf(gp_env,"%lf,%lf,%lf",&a,&b,&c)==3 && isfinite(a) && isfinite(b) && isfinite(c)){
+   gp_a=a;gp_b=b;gp_c=c;
+  }
+ }
+ if(const char* lh_env=getenv("AS2_LIDAR_HEIGHT")){
+  double lh=atof(lh_env);
+  if(isfinite(lh) && lh>0.4 && lh<2.5) lidar_h=lh;
+ }
  double stop=1.e6;
  double fault=argc>4?atof(argv[4]):-1;
  auto begin=Clock::now();
- Grid g;g.load(planes_path);Local local;Forward atlas(g);Gyro gyro;
+ Grid g;g.load(planes_path);Local local;Forward atlas(g,gp_a,gp_b,gp_c,lidar_h);Gyro gyro;
  ios::sync_with_stdio(false);auto& f=cin;auto& o=cout;o<<fixed<<setprecision(9);
  M R;V t;V vel=V::Zero();double last=-1,recv,stamp,end;int n,F=-1,seq=0,imuCount,inj=-1;
  vector<ScanPt> data;vector<V> pts;deque<IM> pending;
- cerr<<"setup ms "<<elapsed(begin)<<" planes="<<planes_path<<" warmup="<<warmup_sec<<"s min_imu="<<min_imu_samples<<endl;
+ cerr<<"setup ms "<<elapsed(begin)<<" planes="<<planes_path<<" grid="<<g.X<<"x"<<g.Y<<"x"<<g.Z
+     <<" plane=("<<gp_a<<","<<gp_b<<","<<gp_c<<") warmup="<<warmup_sec<<"s min_imu="<<min_imu_samples<<endl;
  while(f.read((char*)&recv,8) && recv<=stop){
   auto tick=Clock::now();F++;
   f.read((char*)&stamp,8);f.read((char*)&end,8);f.read((char*)&imuCount,4);f.read((char*)&n,4);
@@ -301,14 +344,14 @@ int main(int argc,char** argv){
    if(h>1.62 || h<-1.55)continue;
    pts.push_back(v);
   }
-  Stats st;
+  // Pure local hash-voxel odometry (removed unused gw=0 global Am/bm Hessian computation to cut ARM64 CPU load)
   for(int it=0;it<6;it++){
-   H A=H::Zero(),Am=H::Zero();S b=S::Zero(),bm=S::Zero();st=Stats();
-   for(const V& p:pts){
-    V v=R*p; V x=v+t;
-    bool low=v.z()<-1.01; if(!low && v.z()<1.25)st.total++;
-    double wt=low?.35:1.;
-    if(seq>0){
+   H A=H::Zero();S b=S::Zero();
+   if(seq>0){
+    for(const V& p:pts){
+     V v=R*p; V x=v+t;
+     bool low=v.z()<-1.01;
+     double wt=low?.35:1.;
      Cell* cell=local.find(x,F);
      if(cell){
       V e=x-cell->mean;double d=cell->n.dot(e);
@@ -318,21 +361,11 @@ int main(int argc,char** argv){
       residual(v,e,cell->n,w*pl/(1+d*d/robust),w*(.013+.045*(1-pl)),A,b);
      }
     }
-    int ix=g.get(x);if(ix<0)continue;
-    auto& m=g.points[ix];V err=x-m.a;double ds=err.squaredNorm();if(ds>.095)continue;
-    if(!low && v.z()<1.25 && ds<.0225) st.good++;
-    double d=err.dot(m.n);
-    double w=wt*(.15+.85*m.plan)/(1+ds/.035)/(1+d*d/.0064);
-    residual(v,err,m.n,w,.028*w,Am,bm);st.n++;
    }
-   double ratio=st.good/double(max(1,st.total));
-   double gw=0.;
-   A+=gw*Am;b+=gw*bm;
-   st.h=A(0,0)+A(1,1);
    S reg;reg<<1.9,1.9,1.6,85.,85.,70.;
    S correction;correction<<tp-t,logrot(rp*R.transpose());
    A.diagonal()+=reg;b+=reg.cwiseProduct(correction);
-   double floor=.03181*t[0]-.00281*t[1]-.56926+1.22;
+   double floor=gp_a*t[0]+gp_b*t[1]+gp_c+lidar_h;
    b[2]+=.55*(floor-t[2]);A(2,2)+=.55;
    S change=A.ldlt().solve(b);t+=change.head<3>();R=rot(change.tail<3>())*R;
    if(change.head<3>().norm()<.00045 && change.tail<3>().norm()<.00022)break;
@@ -354,7 +387,7 @@ int main(int argc,char** argv){
   double ms=elapsed(tick);
   o<<F<<" "<<recv<<" "<<stamp<<" "<<end<<" "<<gyro.a.back().t<<" "<<position.transpose()<<" "<<Eigen::Quaterniond(orientation).coeffs().transpose()
    <<" "<<atlas.state<<" "<<sol.hit<<" "<<sol.cond<<" "<<atlas.score<<" "<<atlas.gap<<" "<<atlas.fix<<" "<<ng/double(max(1,val))<<" "<<val
-   <<" "<<t.transpose()<<" "<<atlas.peak.transpose()<<" "<<ms<<endl;
+   <<" "<<t.transpose()<<" "<<atlas.peak.transpose()<<" "<<ms<<" "<<Eigen::Quaterniond(R).coeffs().transpose()<<endl;
   last=stamp;
   if(gyro.a.size()>3000)gyro.a.erase(gyro.a.begin(),gyro.a.end()-1500);
   if(seq%1200==0){o.flush();cerr<<name<<" "<<recv<<" "<<position.transpose()<<" "<<sol.hit<<" "<<atlas.state<<" "<<ms<<"ms\n";}

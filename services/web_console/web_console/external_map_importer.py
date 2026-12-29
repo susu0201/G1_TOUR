@@ -421,6 +421,14 @@ def _import_single_group(
         write_map_yaml(stage / "map.yaml", resolution=res_out, origin=ori_out, image="map.pgm")
         if has_cloud and pts is not None:
             np.save(stage / "cloud.npy", pts)
+        import os as _os
+        from .g1_map_assets import ensure_g1_map_assets
+
+        g1_assets = ensure_g1_map_assets(
+            stage,
+            pts=pts if has_cloud else None,
+            build_planes=bool(has_cloud and (_os.environ.get("ROBOT_TYPE", "").strip().lower() == "g1" or _os.environ.get("G1_BUILD_AS2_ASSETS", "0") == "1")),
+        )
         meta = {
             "name": clean,
             "map_version": str(time.time_ns()),
@@ -438,6 +446,10 @@ def _import_single_group(
             "original_ground_plane": [round(float(v), 5) for v in orig_plane],
             "leveled": bool(leveled),
             "has_cloud": has_cloud,
+            "has_pcd": bool(g1_assets.get("has_pcd", False)),
+            "has_planes": bool(g1_assets.get("has_planes", False)),
+            "planes_point_count": int(g1_assets.get("planes_point_count", 0)),
+            "as2_ready": bool(g1_assets.get("as2_ready", False)),
             "point_count": pts_count,
             "occupied_thresh": OUT_THRESH["occupied_thresh"],
             "free_thresh": OUT_THRESH["free_thresh"],

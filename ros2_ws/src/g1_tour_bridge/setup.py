@@ -25,6 +25,7 @@ setup(
             "g1_as2_localizer = g1_tour_bridge.as2_localizer_node:main",
             "g1_cmd_vel_bridge = g1_tour_bridge.cmd_vel_bridge_node:main",
             "g1_tour_bridge = g1_tour_bridge.tour_bridge_node:main",
+            "g1_sensor_bridge = g1_tour_bridge.g1_sensor_bridge_node:main",
         ],
     },
 )

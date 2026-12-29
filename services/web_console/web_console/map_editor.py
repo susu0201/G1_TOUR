@@ -278,6 +278,9 @@ def get_map_detail(maps_dir: Path, map_name: str) -> Dict[str, Any]:
         except Exception:
             pass
     total_bytes = sum(p.stat().st_size for p in target_dir.rglob("*") if p.is_file())
+    from .g1_map_assets import inspect_g1_map_assets
+
+    g1_assets = inspect_g1_map_assets(target_dir)
     return {
         **meta,
         "name": clean,
@@ -288,6 +291,10 @@ def get_map_detail(maps_dir: Path, map_name: str) -> Dict[str, Any]:
         "size_m": [round(w * res, 2), round(h * res, 2)],
         "has_grid": has_grid,
         "has_cloud": has_cloud,
+        "has_pcd": g1_assets["has_pcd"],
+        "has_planes": g1_assets["has_planes"],
+        "planes_point_count": g1_assets["planes_point_count"],
+        "as2_ready": g1_assets["as2_ready"],
         "file_size_kb": round(total_bytes / 1024.0, 1),
         "edits": list(meta.get("edits") or []),
     }
@@ -413,6 +420,15 @@ def save_edited_map(
                 shutil.copy2(cloud_src, stage / "cloud.npy")
             has_cloud = True
 
+        # Preserve G1 AS2 localization assets (map.pcd + planes) when editing 2D occupancy grid
+        from .g1_map_assets import ensure_g1_map_assets
+
+        g1_assets = ensure_g1_map_assets(
+            stage,
+            inherit_from=src_dir,
+            build_planes=(os.environ.get("ROBOT_TYPE", "").strip().lower() == "g1"),
+        )
+
         write_pgm_l(stage / "map.pgm", grid)
         png_bytes = encode_grayscale_png_fn(w, h, grid)
         (stage / "map.png").write_bytes(png_bytes)
@@ -440,6 +456,10 @@ def save_edited_map(
             "height": h,
             "origin": [round(v, 4) for v in origin],
             "has_cloud": has_cloud,
+            "has_pcd": bool(g1_assets.get("has_pcd", False)),
+            "has_planes": bool(g1_assets.get("has_planes", False)),
+            "planes_point_count": int(g1_assets.get("planes_point_count", 0)),
+            "as2_ready": bool(g1_assets.get("has_pcd", False) and g1_assets.get("has_planes", False)),
             "occupied_thresh": OUT_THRESH["occupied_thresh"],
             "free_thresh": OUT_THRESH["free_thresh"],
             "edits": edits,
@@ -572,6 +592,14 @@ def regrid_saved_map(
                 os.link(cloud_file, stage / "cloud.npy")
             except OSError:
                 shutil.copy2(cloud_file, stage / "cloud.npy")
+        from .g1_map_assets import ensure_g1_map_assets
+
+        g1_assets = ensure_g1_map_assets(
+            stage,
+            pts=pts if leveled else None,
+            inherit_from=None if leveled else src_dir,
+            build_planes=(os.environ.get("ROBOT_TYPE", "").strip().lower() == "g1"),
+        )
         write_pgm_l(stage / "map.pgm", trinary)
         (stage / "map.png").write_bytes(encode_grayscale_png_fn(w, h, trinary))
         write_map_yaml(stage / "map.yaml", resolution=res_f, origin=origin, image="map.pgm")
@@ -590,6 +618,10 @@ def regrid_saved_map(
             "height": h,
             "origin": [round(v, 4) for v in origin],
             "has_cloud": True,
+            "has_pcd": bool(g1_assets.get("has_pcd", False)),
+            "has_planes": bool(g1_assets.get("has_planes", False)),
+            "planes_point_count": int(g1_assets.get("planes_point_count", 0)),
+            "as2_ready": bool(g1_assets.get("has_pcd", False) and g1_assets.get("has_planes", False)),
             "point_count": int(len(pts)),
             "occupied_thresh": OUT_THRESH["occupied_thresh"],
             "free_thresh": OUT_THRESH["free_thresh"],

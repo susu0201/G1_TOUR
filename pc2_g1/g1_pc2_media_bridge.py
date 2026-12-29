@@ -507,6 +507,13 @@ class G1MediaBridge:
                 )
             except Exception:
                 print(f"[g1_pc2_media_bridge] mic HTTP {code} ({dt:.2f}s)", flush=True)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="ignore")[:200]
+            except Exception:
+                pass
+            print(f"[g1_pc2_media_bridge] mic ask failed: {exc} {detail}", flush=True)
         except Exception as exc:
             print(f"[g1_pc2_media_bridge] mic ask failed: {exc}", flush=True)
         finally:

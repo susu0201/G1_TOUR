@@ -78,6 +78,7 @@ from .slam_engines import (
     BAG_TOPIC_CATALOG,
     CAMERA_BAG_TOPICS,
     DEFAULT_RECORD_BAG_TOPICS,
+    G1_BAG_TOPIC_CATALOG,
     OFFICIAL_ENV_SCRIPT,
     OFFICIAL_MAP_MANAGER_SCRIPT,
     OFFICIAL_MM_PGREP,
@@ -88,7 +89,10 @@ from .slam_engines import (
     SafeBagPlayer,
     SafeBagRecorder,
     SlamEngineManager,
+    get_bag_topic_catalog,
+    is_g1_robot,
 )
+from .g1_map_assets import ensure_g1_map_assets, inspect_g1_map_assets
 
 HZ_WINDOW_S = 2.0
 TRAJ_MAX_POINTS = 1500
@@ -106,6 +110,15 @@ LIDAR_SPECS: Dict[str, Any] = {
     "range_min_m": 0.1,
     "range_max_m": 35.0,
     "note": "前向 120°×90° 固态雷达，有效探测 0.1–35m（室内常见 15–20m），需旋转/移动配合位姿累计拼接完整房间",
+}
+
+G1_LIDAR_SPECS: Dict[str, Any] = {
+    "model": "Livox MID-360 (宇树 G1 头部 3D 混合固态)",
+    "fov_h_deg": 360,
+    "fov_v_deg": 59,
+    "range_min_m": 0.1,
+    "range_max_m": 40.0,
+    "note": "360°×59° 全向 3D 激光雷达，10Hz 点云 + 200Hz 内置 IMU，支持 FAST-LIO2 在线建图与 AS2 全局定位",
 }
 
 
@@ -218,10 +231,11 @@ class SlamMonitor:
     ) -> None:
         self.project_root = project_root
         self.onboard_locator_url = onboard_locator_url.strip().rstrip("/")
-        self.lidar_topic = lidar_topic.strip() or os.environ.get(
-            "SLAM_LIDAR_TOPIC", "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud"
-        )
-        self.grid_topic = grid_topic.strip() or os.environ.get("SLAM_GRID_TOPIC", "/dbg_static_map")
+        g1_mode = is_g1_robot()
+        default_lidar = "/utlidar/cloud_livox_mid360" if g1_mode else "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud"
+        default_grid = "/map" if g1_mode else "/dbg_static_map"
+        self.lidar_topic = lidar_topic.strip() or os.environ.get("SLAM_LIDAR_TOPIC", default_lidar)
+        self.grid_topic = grid_topic.strip() or os.environ.get("SLAM_GRID_TOPIC", default_grid)
         self.vision_rotate_deg = int(vision_rotate_deg) % 360
 
         self.clouds = VoxelPointCloudManager(max_map_points=5_000_000, adaptive_coarsening=False)
@@ -342,6 +356,8 @@ class SlamMonitor:
         self._initialpose_pub: Any = None
         self._load_prior_map_pub: Any = None
         self._trigger_reloc_pub: Any = None
+        self._mapping_mode_pub: Any = None
+        self._nav2_load_map_cli: Any = None
         self._mapping_active: bool = False
         self._active_map_name: str = ""
         self._active_prior_map_path: str = ""
@@ -354,22 +370,35 @@ class SlamMonitor:
         self._srv_clients: Dict[str, Any] = {}
 
         # Topic Hz & TF monitor
-        self._topics: Dict[str, TopicStat] = {
-            "lidar": TopicStat("lidar", self.lidar_topic, 10.0),
-            "slam_cloud": TopicStat("slam_cloud", "/cloud_registered", 10.0),
-            "lidar_imu": TopicStat("lidar_imu", "/aima/hal/sensor/lidar_chest_front/imu", 200.0),
-            "cam_front": TopicStat("cam_front", CAMERA_SOURCE_TOPICS["rgb_front"], 10.0),
-            "cam_rgbd": TopicStat("cam_rgbd", CAMERA_SOURCE_TOPICS["rgbd_head"], 10.0),
-            "cam_rear": TopicStat("cam_rear", CAMERA_SOURCE_TOPICS["rgb_rear"], 10.0),
-            "slam_odom": TopicStat("slam_odom", "/slam/localization/odometry", 10.0),
-            "mc_state": TopicStat("mc_state", "/aima/mc/common/state", 10.0),
-            "pnc_response": TopicStat("pnc_response", "/aima/pnc/pnc_task_response", 1.0),
-        }
-        self._tf_expected: Tuple[Tuple[str, str], ...] = (
-            ("map", "odom"),
-            ("odom", "base_link"),
-            ("base_link", "rgbd_head_front"),
-        )
+        if is_g1_robot():
+            self._topics: Dict[str, TopicStat] = {
+                "lidar": TopicStat("lidar", self.lidar_topic, 10.0),
+                "slam_cloud": TopicStat("slam_cloud", "/cloud_registered", 10.0),
+                "lidar_imu": TopicStat("lidar_imu", "/utlidar/imu_livox_mid360", 200.0),
+                "slam_odom": TopicStat("slam_odom", "/slam/localized_odom", 10.0),
+                "fast_lio_odom": TopicStat("fast_lio_odom", "/Odometry", 10.0),
+            }
+            self._tf_expected: Tuple[Tuple[str, str], ...] = (
+                ("map", "odom"),
+                ("odom", "base_link"),
+            )
+        else:
+            self._topics = {
+                "lidar": TopicStat("lidar", self.lidar_topic, 10.0),
+                "slam_cloud": TopicStat("slam_cloud", "/cloud_registered", 10.0),
+                "lidar_imu": TopicStat("lidar_imu", "/aima/hal/sensor/lidar_chest_front/imu", 200.0),
+                "cam_front": TopicStat("cam_front", CAMERA_SOURCE_TOPICS["rgb_front"], 10.0),
+                "cam_rgbd": TopicStat("cam_rgbd", CAMERA_SOURCE_TOPICS["rgbd_head"], 10.0),
+                "cam_rear": TopicStat("cam_rear", CAMERA_SOURCE_TOPICS["rgb_rear"], 10.0),
+                "slam_odom": TopicStat("slam_odom", "/slam/localization/odometry", 10.0),
+                "mc_state": TopicStat("mc_state", "/aima/mc/common/state", 10.0),
+                "pnc_response": TopicStat("pnc_response", "/aima/pnc/pnc_task_response", 1.0),
+            }
+            self._tf_expected = (
+                ("map", "odom"),
+                ("odom", "base_link"),
+                ("base_link", "rgbd_head_front"),
+            )
         self._tf_edges: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._ros_nodes: List[str] = []
         self._official_mapping_available = False
@@ -456,31 +485,47 @@ class SlamMonitor:
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
 
-        # Chest LiDAR (full preferred over downsampled)
+        # Chest LiDAR (X2) and MID-360 LiDAR (Unitree G1)
         full_topic = "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud"
         down_topic = "/aima/hal/sensor/lidar_chest_front/lidar_pointcloud_down_sampling"
-        node.create_subscription(
-            PointCloud2,
-            full_topic,
-            lambda msg: self._on_pointcloud(msg, is_chest_lidar=True, is_full_lidar=True),
-            be_latest_qos,
-        )
-        node.create_subscription(
-            PointCloud2,
-            down_topic,
-            lambda msg: self._on_pointcloud(msg, is_chest_lidar=True, is_full_lidar=False),
-            be_latest_qos,
-        )
-        if self.lidar_topic not in (full_topic, down_topic):
+        g1_lidar_topic = "/utlidar/cloud_livox_mid360"
+        if is_g1_robot():
             node.create_subscription(
                 PointCloud2,
-                self.lidar_topic,
+                g1_lidar_topic,
+                lambda msg: self._on_pointcloud(msg, is_chest_lidar=False, is_full_lidar=True),
+                be_latest_qos,
+            )
+            if self.lidar_topic != g1_lidar_topic:
+                node.create_subscription(
+                    PointCloud2,
+                    self.lidar_topic,
+                    lambda msg: self._on_pointcloud(msg, is_chest_lidar=False, is_full_lidar=True),
+                    be_latest_qos,
+                )
+        else:
+            node.create_subscription(
+                PointCloud2,
+                full_topic,
                 lambda msg: self._on_pointcloud(msg, is_chest_lidar=True, is_full_lidar=True),
                 be_latest_qos,
             )
+            node.create_subscription(
+                PointCloud2,
+                down_topic,
+                lambda msg: self._on_pointcloud(msg, is_chest_lidar=True, is_full_lidar=False),
+                be_latest_qos,
+            )
+            if self.lidar_topic not in (full_topic, down_topic):
+                node.create_subscription(
+                    PointCloud2,
+                    self.lidar_topic,
+                    lambda msg: self._on_pointcloud(msg, is_chest_lidar=True, is_full_lidar=True),
+                    be_latest_qos,
+                )
 
         # World-aligned SLAM clouds + C++ terrain_analysis (/terrain_map)
-        for world_cloud_topic in ("/cloud_registered", "/registered_scan", "/Laser_map", "/loc/pcd_world"):
+        for world_cloud_topic in ("/cloud_registered", "/registered_scan", "/Laser_map", "/loc/pcd_world", "/unitree/slam_mapping/points"):
             node.create_subscription(
                 PointCloud2,
                 world_cloud_topic,
@@ -520,6 +565,13 @@ class SlamMonitor:
             self._initialpose_pub = node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 5)
             self._load_prior_map_pub = node.create_publisher(RosString, "/slam/load_prior_map", 5)
             self._trigger_reloc_pub = node.create_publisher(RosString, "/slam/trigger_global_reloc", 5)
+            self._mapping_mode_pub = node.create_publisher(RosString, "/slam/mapping_mode", 5)
+            try:
+                from nav2_msgs.srv import LoadMap as Nav2LoadMap  # type: ignore
+
+                self._nav2_load_map_cli = node.create_client(Nav2LoadMap, "/map_server/load_map")
+            except Exception:
+                self._nav2_load_map_cli = None
             node.create_subscription(TransformStamped, "/slam/map_to_odom", self._on_map_to_odom, be_latest_qos)
             node.create_subscription(RosString, "/slam/reloc_status", self._on_reloc_status, be_latest_qos)
             for p_name in ("/plan", "/global_plan", "/global_path", "/path"):
@@ -583,9 +635,10 @@ class SlamMonitor:
                 or self.bag_player.is_playing()
             )
         if need_imu and self._imu_sub is None:
+            imu_topic = "/utlidar/imu_livox_mid360" if is_g1_robot() else "/aima/hal/sensor/lidar_chest_front/imu"
             try:
                 self._imu_sub = node.create_subscription(
-                    imu_cls, "/aima/hal/sensor/lidar_chest_front/imu", self._on_lidar_imu, qos
+                    imu_cls, imu_topic, self._on_lidar_imu, qos
                 )
             except Exception:
                 self._imu_sub = None
@@ -2419,7 +2472,7 @@ class SlamMonitor:
         now = time.monotonic()
         topic_stats_by_name = {s.name: s.to_dict(now) for s in self._topics.values()}
         out: List[Dict[str, Any]] = []
-        for item in BAG_TOPIC_CATALOG:
+        for item in get_bag_topic_catalog():
             st = topic_stats_by_name.get(item["topic"])
             out.append(
                 {
@@ -2551,10 +2604,14 @@ class SlamMonitor:
             if not stopped.get('success', True):
                 return {'success': False, 'mapping_active': False, 'message': stopped.get('message') or '请先停止当前引擎'}
         norm_engine = slam_engine
+        if is_g1_robot() and self._ros_attached:
+            self._publish_mapping_mode("mapping")
         eng_res = self.engine_manager.ensure_started(
             norm_engine, ros_attached=self._ros_attached, fresh_mapping=clear_previous,
         )
         if not eng_res.get('success'):
+            if is_g1_robot() and self._ros_attached:
+                self._publish_mapping_mode("localization")
             return {**eng_res, 'mapping_active': False}
         srv_ok, srv_detail = False, 'skipped'
         if norm_engine == 'official' and self._ros_attached:
@@ -2660,7 +2717,13 @@ class SlamMonitor:
             if not srv_ok:
                 return {'success': False, 'mapping_active': True, 'message': f'官方停止未确认：{srv_detail}'}
             want_save = want_save or official_save_name
-        self.engine_manager.stop_mapping_engine(keep_official_warm=True, keep_fast_lio_warm=True)
+        g1_mode = is_g1_robot()
+        self.engine_manager.stop_mapping_engine(
+            keep_official_warm=not g1_mode,
+            keep_fast_lio_warm=not g1_mode,
+        )
+        if g1_mode and self._ros_attached:
+            self._publish_mapping_mode("localization")
         # P0-1 / P0-3: Drain pending cloud frames & save map BEFORE disabling _accumulate_enabled!
         with self._lock:
             pose_snap = self._pose
@@ -2775,6 +2838,14 @@ class SlamMonitor:
                 has_cloud = True
                 if pts_count >= 20:
                     floor_z_m = round(float(np.percentile(pts_clean[:, 2], 5)), 3)
+        g1_assets: Dict[str, Any] = {}
+        if has_cloud and np is not None and (is_g1_robot() or os.environ.get("G1_BUILD_AS2_ASSETS", "0") == "1"):
+            try:
+                g1_assets = ensure_g1_map_assets(target_dir, pts=pts_clean, build_planes=True)
+            except Exception:
+                g1_assets = inspect_g1_map_assets(target_dir)
+        else:
+            g1_assets = inspect_g1_map_assets(target_dir)
         discovered_items = self.object_discovery.export_list()
         if discovered_items:
             (target_dir / "discovered_objects.json").write_text(
@@ -2802,6 +2873,10 @@ class SlamMonitor:
             "floor_z_m": floor_z_m,
             "point_count": pts_count,
             "has_cloud": has_cloud,
+            "has_pcd": bool(g1_assets.get("has_pcd", False)),
+            "has_planes": bool(g1_assets.get("has_planes", False)),
+            "planes_point_count": int(g1_assets.get("planes_point_count", 0)),
+            "as2_ready": bool(g1_assets.get("as2_ready", False)),
             "discovered_object_count": len(discovered_items),
             "source": str(meta.get("source") or "projected_cloud"),
         }
@@ -2824,6 +2899,11 @@ class SlamMonitor:
                         m = json.loads(meta_file.read_text(encoding="utf-8"))
                         m.setdefault("name", d.name)
                         m["storage_type"] = "local_scene"
+                        assets = inspect_g1_map_assets(d)
+                        m["has_pcd"] = assets["has_pcd"]
+                        m["has_planes"] = assets["has_planes"]
+                        m["planes_point_count"] = assets["planes_point_count"]
+                        m["as2_ready"] = assets["as2_ready"]
                         items.append(m)
                         continue
                     except Exception:
@@ -2837,6 +2917,11 @@ class SlamMonitor:
                         syn = {"name": d.name, "has_cloud": (d / "cloud.npy").exists()}
                     syn["name"] = d.name
                     syn["storage_type"] = "local_scene"
+                    assets = inspect_g1_map_assets(d)
+                    syn["has_pcd"] = assets["has_pcd"]
+                    syn["has_planes"] = assets["has_planes"]
+                    syn["planes_point_count"] = assets["planes_point_count"]
+                    syn["as2_ready"] = assets["as2_ready"]
                     items.append(syn)
         db = Path('/agibot/data/var/MapManagerModule/map.db')
         db_error = ''
@@ -2869,6 +2954,43 @@ class SlamMonitor:
             level_single_floor_z=level_single_floor_z,
         )
         return {"success": True, "cloud_config": cfg}
+
+    def _publish_mapping_mode(self, mode: str) -> bool:
+        if not self._ros_attached or self._mapping_mode_pub is None:
+            return False
+        try:
+            from std_msgs.msg import String as RosString  # type: ignore
+
+            self._mapping_mode_pub.publish(RosString(data=str(mode)))
+            return True
+        except Exception:
+            return False
+
+    def _call_nav2_load_map(self, map_yaml_path: Path, timeout_s: float = 2.5) -> Tuple[bool, str]:
+        if not self._ros_attached or self._nav2_load_map_cli is None:
+            return False, "nav2_load_map_client_unavailable"
+        if not map_yaml_path.is_file():
+            return False, "map_yaml_missing"
+        try:
+            from nav2_msgs.srv import LoadMap as Nav2LoadMap  # type: ignore
+
+            if not self._nav2_load_map_cli.wait_for_service(timeout_sec=min(1.0, timeout_s)):
+                return False, "map_server_service_unavailable"
+            req = Nav2LoadMap.Request()
+            req.map_url = str(map_yaml_path.resolve())
+            fut = self._nav2_load_map_cli.call_async(req)
+            deadline = time.monotonic() + timeout_s
+            while not fut.done() and time.monotonic() < deadline:
+                time.sleep(0.03)
+            if not fut.done():
+                return False, "map_server_timeout"
+            resp = fut.result()
+            code = int(getattr(resp, "result", -1)) if resp is not None else -1
+            if code == 0:
+                return True, "ok"
+            return False, f"map_server_error_code={code}"
+        except Exception as exc:
+            return False, f"nav2_load_map_exc:{exc}"
 
     def _publish_prior_map_path(self, map_path: str) -> bool:
         if not map_path or not self._ros_attached or self._load_prior_map_pub is None:
@@ -3036,18 +3158,47 @@ class SlamMonitor:
 
         reloc_res: Optional[Dict[str, Any]] = None
         prior_published = False
-        if self._ros_attached and prior_path and auto_start_reloc:
+        nav2_map_reloaded = False
+        nav2_reload_detail = "skipped"
+        as2_notified = False
+        if self._ros_attached and is_g1_robot():
+            map_yaml_file = target_dir / "map.yaml"
+            nav2_map_reloaded, nav2_reload_detail = self._call_nav2_load_map(map_yaml_file)
+            g1_payload = json.dumps(
+                {
+                    "map_name": clean,
+                    "map_dir": str(target_dir.resolve()),
+                    "map_yaml": str(map_yaml_file.resolve()) if map_yaml_file.is_file() else "",
+                    "map_path": str(prior_path or ""),
+                    "map_pcd": str((target_dir / "map.pcd").resolve()) if (target_dir / "map.pcd").is_file() else "",
+                    "planes": str((target_dir / "planes").resolve()) if (target_dir / "planes").is_file() else "",
+                },
+                ensure_ascii=False,
+            )
+            as2_notified = self._publish_prior_map_path(g1_payload)
+            prior_published = as2_notified
+        if self._ros_attached and prior_path and auto_start_reloc and not is_g1_robot():
             reloc_res = self.start_localization(slam_engine='fast_lio', initial_pose=initial_pose)
             prior_published = bool(reloc_res.get('prior_published'))
+        assets_info = inspect_g1_map_assets(target_dir)
+        msg_suffix = ""
+        if not prior_path:
+            msg_suffix = "（仅预览，无已验证的先验地图）"
+        elif nav2_map_reloaded:
+            msg_suffix = "（已热更新 Nav2 2D 地图并通知 AS2 定位）"
         return {
             "success": True,
             "active_map_name": clean,
             "loaded_local": loaded_local,
             "prior_map_path": prior_path,
             "prior_published": prior_published,
+            "nav2_map_reloaded": nav2_map_reloaded,
+            "nav2_reload_detail": nav2_reload_detail,
+            "as2_notified": as2_notified,
+            **assets_info,
             "localization": reloc_res,
             "official_called": False,
-            "message": f"已加载本地地图「{clean}」" + ('' if prior_path else '（仅预览，无已验证的先验地图）'),
+            "message": f"已加载本地地图「{clean}」{msg_suffix}",
         }
 
     @_serialized_session
@@ -3558,7 +3709,7 @@ class SlamMonitor:
                 if (now - self._last_external_odom_mono) <= 3.0 and self._external_odom_source
                 else (self.light_odom.odom_source if (self._ros_attached or self._allow_synthetic or self.light_odom.odom_source != "none") else "none")
             ),
-            "lidar_specs": dict(LIDAR_SPECS),
+            "lidar_specs": dict(G1_LIDAR_SPECS if is_g1_robot() else LIDAR_SPECS),
             "camera_sources": list(CAMERA_SOURCE_TOPICS.keys()),
             "cameras": cameras,
             "map_point_count": int(self.clouds._map.n),

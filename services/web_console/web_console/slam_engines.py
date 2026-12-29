@@ -162,9 +162,112 @@ BAG_TOPIC_CATALOG: Tuple[Dict[str, Any], ...] = (
     },
 )
 
+def is_g1_robot() -> bool:
+    return os.environ.get("ROBOT_TYPE", "").strip().lower() == "g1"
+
+
+G1_BAG_TOPIC_CATALOG: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "g1_lidar_mid360",
+        "group": "LiDAR",
+        "label": "Livox MID-360 原始点云 (10Hz)",
+        "topic": "/utlidar/cloud_livox_mid360",
+        "default_in_all": True,
+        "bandwidth_note": "中高带宽 · 建图核心",
+    },
+    {
+        "id": "g1_imu_mid360",
+        "group": "IMU",
+        "label": "Livox MID-360 内置 IMU (200Hz)",
+        "topic": "/utlidar/imu_livox_mid360",
+        "default_in_all": True,
+        "bandwidth_note": "低带宽",
+    },
+    {
+        "id": "g1_imu_mps2",
+        "group": "IMU",
+        "label": "G1 归一化 IMU (m/s²)",
+        "topic": "/g1/imu_livox_mps2",
+        "default_in_all": True,
+        "bandwidth_note": "低带宽 · FAST-LIO2 输入",
+    },
+    {
+        "id": "fast_lio_odom",
+        "group": "运控与里程计",
+        "label": "FAST-LIO2 里程计 (/Odometry)",
+        "topic": "/Odometry",
+        "default_in_all": True,
+        "bandwidth_note": "低带宽",
+    },
+    {
+        "id": "fast_lio_registered",
+        "group": "LiDAR",
+        "label": "FAST-LIO2 配准点云 (/cloud_registered)",
+        "topic": "/cloud_registered",
+        "default_in_all": True,
+        "bandwidth_note": "高带宽（与 /Odometry 配对用于离线回放）",
+    },
+    {
+        "id": "g1_as2_odom",
+        "group": "运控与里程计",
+        "label": "AS2 定位里程计 (/slam/localized_odom)",
+        "topic": "/slam/localized_odom",
+        "default_in_all": True,
+        "bandwidth_note": "低带宽",
+    },
+    {
+        "id": "g1_obstacles_cloud",
+        "group": "LiDAR",
+        "label": "去地面障碍点云 (/g1/obstacles_cloud)",
+        "topic": "/g1/obstacles_cloud",
+        "default_in_all": False,
+        "bandwidth_note": "低带宽",
+    },
+    {
+        "id": "unitree_slam_odom",
+        "group": "运控与里程计",
+        "label": "宇树建图里程计 (/unitree/slam_mapping/odom)",
+        "topic": "/unitree/slam_mapping/odom",
+        "default_in_all": False,
+        "bandwidth_note": "低带宽 · 兼容历史包",
+    },
+    {
+        "id": "unitree_slam_points",
+        "group": "LiDAR",
+        "label": "宇树建图点云 (/unitree/slam_mapping/points)",
+        "topic": "/unitree/slam_mapping/points",
+        "default_in_all": False,
+        "bandwidth_note": "中高带宽 · 兼容历史包",
+    },
+    {
+        "id": "tf",
+        "group": "TF",
+        "label": "动态坐标变换 (/tf)",
+        "topic": "/tf",
+        "default_in_all": True,
+        "bandwidth_note": "低带宽",
+    },
+    {
+        "id": "tf_static",
+        "group": "TF",
+        "label": "静态坐标变换 (/tf_static)",
+        "topic": "/tf_static",
+        "default_in_all": True,
+        "bandwidth_note": "极低带宽",
+    },
+)
+
+
+def get_bag_topic_catalog() -> Tuple[Dict[str, Any], ...]:
+    return G1_BAG_TOPIC_CATALOG if is_g1_robot() else BAG_TOPIC_CATALOG
+
+
 DEFAULT_RECORD_BAG_TOPICS = tuple(item["topic"] for item in BAG_TOPIC_CATALOG if item.get("default_in_all"))
-ALLOWED_BAG_TOPICS = frozenset(item["topic"] for item in BAG_TOPIC_CATALOG)
-BAG_ID_TO_TOPIC = {item["id"]: item["topic"] for item in BAG_TOPIC_CATALOG}
+G1_DEFAULT_RECORD_BAG_TOPICS = tuple(item["topic"] for item in G1_BAG_TOPIC_CATALOG if item.get("default_in_all"))
+ALLOWED_BAG_TOPICS = frozenset(
+    item["topic"] for item in (*BAG_TOPIC_CATALOG, *G1_BAG_TOPIC_CATALOG)
+)
+BAG_ID_TO_TOPIC = {item["id"]: item["topic"] for item in (*BAG_TOPIC_CATALOG, *G1_BAG_TOPIC_CATALOG)}
 CAMERA_BAG_TOPICS = tuple(item["topic"] for item in BAG_TOPIC_CATALOG if item.get("group") == "压缩图像")
 
 VALID_SLAM_ENGINES = ("official", "fast_lio", "lightweight")
@@ -284,8 +387,8 @@ class SafeBagRecorder:
         if norm_mode not in ("all", "custom"):
             raise ValueError(f"Bag recording mode must be 'all' or 'custom', got {mode!r}")
         if norm_mode == "all":
-            chosen = list(DEFAULT_RECORD_BAG_TOPICS)
-            if include_cameras:
+            chosen = list(G1_DEFAULT_RECORD_BAG_TOPICS if is_g1_robot() else DEFAULT_RECORD_BAG_TOPICS)
+            if include_cameras and not is_g1_robot():
                 chosen.extend(CAMERA_BAG_TOPICS)
             return norm_mode, list(dict.fromkeys(chosen))
         resolved: List[str] = []
@@ -449,12 +552,21 @@ class SafeBagPlayer:
 
     def _bag_roots(self) -> List[Path]:
         roots: List[Path] = []
-        for cand in (
+        candidates: List[Path] = [
             self.project_root / "data" / "bags",
             self.project_root / "logs" / "bags",
             Path("/agibot/data/bag"),
-        ):
-            if cand.exists() and cand.is_dir():
+        ]
+        extra_env = os.environ.get("G1_EXTRA_BAG_DIRS", "").strip()
+        if extra_env:
+            for part in extra_env.split(os.pathsep):
+                p = part.strip()
+                if p:
+                    candidates.append(Path(p))
+        elif is_g1_robot():
+            candidates.append(Path("/home/swf/ROBOT/from_4090/robot_console_data/rosbags"))
+        for cand in candidates:
+            if cand.exists() and cand.is_dir() and cand not in roots:
                 roots.append(cand)
         return roots
 
@@ -516,17 +628,35 @@ class SafeBagPlayer:
 
     def list_bags(self) -> List[Dict[str, Any]]:
         found: Dict[str, Dict[str, Any]] = {}
+
+        def _try_register(bag_dir: Path, display_name: Optional[str] = None) -> None:
+            has_meta = (bag_dir / "metadata.yaml").exists()
+            has_data = any(bag_dir.glob("*.db3")) or any(bag_dir.glob("*.mcap"))
+            if not (has_meta or has_data):
+                return
+            name = display_name or bag_dir.name
+            if name not in found:
+                entry = self._parse_bag_metadata(bag_dir)
+                entry["name"] = name
+                found[name] = entry
+
         for root in self._bag_roots():
             try:
                 for d in root.iterdir():
                     if not d.is_dir():
                         continue
-                    has_meta = (d / "metadata.yaml").exists()
-                    has_data = any(d.glob("*.db3")) or any(d.glob("*.mcap"))
-                    if not (has_meta or has_data):
+                    has_direct = (d / "metadata.yaml").exists() or any(d.glob("*.db3")) or any(d.glob("*.mcap"))
+                    if has_direct:
+                        _try_register(d)
                         continue
-                    if d.name not in found:
-                        found[d.name] = self._parse_bag_metadata(d)
+                    # Support archived G1 nested layouts: <root>/<date>/<session>/bag/
+                    for sub in d.iterdir():
+                        if not sub.is_dir():
+                            continue
+                        if (sub / "metadata.yaml").exists() or any(sub.glob("*.db3")) or any(sub.glob("*.mcap")):
+                            _try_register(sub, display_name=f"{d.name}_{sub.name[:8]}")
+                        elif (sub / "bag").is_dir():
+                            _try_register(sub / "bag", display_name=f"{d.name}_{sub.name[:8]}")
             except OSError:
                 continue
         return sorted(found.values(), key=lambda x: float(x.get("mtime") or 0.0), reverse=True)
@@ -897,7 +1027,7 @@ class SlamEngineManager:
             self._last_error = ""
             if ros_attached:
                 for key, pattern in (("official_slam", OFFICIAL_SLAM_PGREP),
-                                     ("fast_lio", "fastlio_mapping|[p]rior_reloc_node|fast_lio_x2.launch.py")):
+                                     ("fast_lio", "fastlio_mapping|[p]rior_reloc_node|fast_lio_x2.launch.py|fast_lio_g1.launch.py")):
                     if not self._is_managed_proc_alive(key) and self._pgrep_running(pattern):
                         self._last_error = f"外部托管 {key} 正在运行，请由原启动方停止后再试"
                         return {"success": False, "message": self._last_error}
@@ -1007,24 +1137,46 @@ class SlamEngineManager:
                 fl_alive = False
             if not fl_alive:
                 setup_ws = self.project_root / "ros2_ws" / "install" / "setup.bash"
-                reloc_arg = "true" if enable_prior_reloc else "false"
-                terrain_arg = "true" if self._terrain_analysis_available() else "false"
                 clean_map_path = str(prior_map_path or "").strip()
-                launch_args = [
-                    f"enable_prior_reloc:={reloc_arg}",
-                    f"enable_terrain_analysis:={terrain_arg}",
-                ]
-                if clean_map_path:
-                    launch_args.append(f"prior_map_path:={shlex.quote(clean_map_path)}")
-                launch_arg_str = " ".join(launch_args)
-                cmd = (
-                    "set +u; "
-                    "[ -f /agibot/etc/basic_env ] && source /agibot/etc/basic_env; "
-                    "[ -f /opt/ros/humble/setup.bash ] && source /opt/ros/humble/setup.bash; "
-                    f"[ -f {setup_ws} ] && source {setup_ws}; "
-                    f"exec ros2 launch tour_guide_bringup fast_lio_x2.launch.py {launch_arg_str}"
-                )
-                proc = self._spawn_bg("fast_lio", cmd, "fast_lio_x2.log")
+                if is_g1_robot():
+                    pc2_host = os.environ.get("PC2_HOST", "192.168.1.50").strip() or "192.168.1.50"
+                    src_mode = os.environ.get("G1_MAPPING_SOURCE_MODE", "tcp").strip() or "tcp"
+                    sensor_port = os.environ.get("PC2_SENSOR_PORT", "19521").strip() or "19521"
+                    cmd = (
+                        "set +u; "
+                        "[ -f /opt/ros/humble/setup.bash ] && source /opt/ros/humble/setup.bash; "
+                        f"[ -f {setup_ws} ] && source {setup_ws}; "
+                        f"exec ros2 launch g1_tour_bridge fast_lio_g1.launch.py "
+                        f"source_mode:={shlex.quote(src_mode)} "
+                        f"pc2_host:={shlex.quote(pc2_host)} "
+                        f"pc2_sensor_port:={shlex.quote(sensor_port)}"
+                    )
+                    log_file_name = "fast_lio_g1.log"
+                    ok_msg = f"已拉起 G1 FAST-LIO2 (Livox MID-360 · {src_mode})"
+                else:
+                    reloc_arg = "true" if enable_prior_reloc else "false"
+                    terrain_arg = "true" if self._terrain_analysis_available() else "false"
+                    launch_args = [
+                        f"enable_prior_reloc:={reloc_arg}",
+                        f"enable_terrain_analysis:={terrain_arg}",
+                    ]
+                    if clean_map_path:
+                        launch_args.append(f"prior_map_path:={shlex.quote(clean_map_path)}")
+                    launch_arg_str = " ".join(launch_args)
+                    cmd = (
+                        "set +u; "
+                        "[ -f /agibot/etc/basic_env ] && source /agibot/etc/basic_env; "
+                        "[ -f /opt/ros/humble/setup.bash ] && source /opt/ros/humble/setup.bash; "
+                        f"[ -f {setup_ws} ] && source {setup_ws}; "
+                        f"exec ros2 launch tour_guide_bringup fast_lio_x2.launch.py {launch_arg_str}"
+                    )
+                    log_file_name = "fast_lio_x2.log"
+                    ok_msg = (
+                        "已拉起自研 FAST-LIO2 + 轻量 prior_reloc 重定位节点"
+                        if enable_prior_reloc
+                        else "已拉起自研 FAST-LIO2 (RoboSense E1R 标定版 + X2 IMU 预处理)"
+                    )
+                proc = self._spawn_bg("fast_lio", cmd, log_file_name)
                 for _ in range(15):
                     if proc.poll() is not None:
                         break
@@ -1037,9 +1189,9 @@ class SlamEngineManager:
                             lf.close()
                         except Exception:
                             pass
-                    err_tail = _tail_file_text(self.project_root / "logs" / "fast_lio_x2.log")
+                    err_tail = _tail_file_text(self.project_root / "logs" / log_file_name)
                     self._active = "none"
-                    self._last_error = err_tail or f"fast_lio_x2 exited immediately (rc={proc.returncode})"
+                    self._last_error = err_tail or f"fast_lio exited immediately (rc={proc.returncode})"
                     return {
                         "success": False,
                         "engine": "fast_lio",
@@ -1056,11 +1208,7 @@ class SlamEngineManager:
                     "engine": "fast_lio",
                     "mode": target_fl_mode,
                     "launched": True,
-                    "message": (
-                        "已拉起自研 FAST-LIO2 + 轻量 prior_reloc 重定位节点"
-                        if enable_prior_reloc
-                        else "已拉起自研 FAST-LIO2 (RoboSense E1R 标定版 + X2 IMU 预处理)"
-                    ),
+                    "message": ok_msg,
                 }
             self._active = "fast_lio"
             self._fast_lio_mode = target_fl_mode
@@ -1151,20 +1299,36 @@ class SlamEngineManager:
                 elif active not in ("lightweight",):
                     active = "none"
 
-            return {
-                "selected": self._selected,
-                "active": active,
-                "external": bool((fl_proc_up and not self._is_managed_proc_alive('fast_lio')) or
-                                 (off_proc_up and not self._is_managed_proc_alive('official_slam'))),
-                "running": bool(off_proc_up or fl_proc_up or active in ("official", "fast_lio", "lightweight")),
-                "official_slam_running": bool(off_proc_up),
-                "official_map_manager_running": bool(mm_proc_up or official_srv_online),
-                "fast_lio_running": bool(fl_proc_up),
-                "localization_mode": self._fast_lio_mode,
-                "prior_map_path": self._prior_map_path,
-                "simulated": bool(self._simulated or not ros_attached),
-                "last_error": self._last_error,
-                "engines": [
+            g1_mode = is_g1_robot()
+            if g1_mode:
+                engines_meta = [
+                    {
+                        "id": "fast_lio",
+                        "label": "G1 FAST-LIO2（Livox MID-360 · 3D 建图推荐）",
+                        "short_label": "G1 FAST-LIO2",
+                        "available": bool(fl_avail),
+                        "running": bool(fl_proc_up or (not ros_attached and active == "fast_lio")),
+                        "description": "面向宇树 G1 Livox MID-360 + IMU 的实时 3D 建图引擎，自动桥接 PC2 :19521 并输出 3D 点云与 2D 栅格",
+                    },
+                    {
+                        "id": "lightweight",
+                        "label": "轻量预览 / G1 录包离线回放",
+                        "short_label": "轻量 / 回放",
+                        "available": True,
+                        "running": bool(active == "lightweight"),
+                        "description": "零额外进程开销，适合查看实时点云或回放历史 G1 .db3 录包生成 3D/2D 地图",
+                    },
+                    {
+                        "id": "official",
+                        "label": "智元原厂 SLAM（G1 不适用）",
+                        "short_label": "原厂(X2)",
+                        "available": False,
+                        "running": False,
+                        "description": "仅适用于智元 X2 原厂环境；宇树 G1 请使用 FAST-LIO2 建图与 AS2 定位",
+                    },
+                ]
+            else:
+                engines_meta = [
                     {
                         "id": "fast_lio",
                         "label": "FAST-LIO2（openloong E1R 标定版 · 默认推荐）",
@@ -1189,5 +1353,20 @@ class SlamEngineManager:
                         "running": bool(active == "lightweight"),
                         "description": "零额外进程开销，适合轻量实时预览或 .db3 数据包离线回放",
                     },
-                ],
+                ]
+
+            return {
+                "selected": self._selected,
+                "active": active,
+                "external": bool((fl_proc_up and not self._is_managed_proc_alive('fast_lio')) or
+                                 (off_proc_up and not self._is_managed_proc_alive('official_slam'))),
+                "running": bool(off_proc_up or fl_proc_up or active in ("official", "fast_lio", "lightweight")),
+                "official_slam_running": bool(off_proc_up),
+                "official_map_manager_running": bool(mm_proc_up or official_srv_online),
+                "fast_lio_running": bool(fl_proc_up),
+                "localization_mode": self._fast_lio_mode,
+                "prior_map_path": self._prior_map_path,
+                "simulated": bool(self._simulated or not ros_attached),
+                "last_error": self._last_error,
+                "engines": engines_meta,
             }

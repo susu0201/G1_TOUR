@@ -1,7 +1,7 @@
 """AS2 fixed-map localization. No ROS publisher, file writes or pose injection."""
 from pathlib import Path
 from scipy.spatial import cKDTree
-from scipy.fft import rfft2,irfft2
+from scipy.fft import rfft2,irfft2,next_fast_len
 import numpy as np, cv2, json, io, sys, math, hashlib
 cv2.setNumThreads(1)
 maps=Path('/home/swf/robot_console_data/maps')
@@ -159,26 +159,85 @@ def register(dset):
  gap=min(gaps)
  return winners,valid,n,d,ts,ratio,gap,spread,angle
 
-def prepare(cloud,floor_seed=None):
+def _load_ground_plane_from_root(map_root):
+ for fname in ('as2_meta.json', 'meta.json'):
+  p = Path(map_root) / fname
+  if p.is_file():
+   try:
+    d = json.loads(p.read_text(encoding='utf-8'))
+    gp = d.get('ground_plane') if isinstance(d, dict) else None
+    if isinstance(gp, (list, tuple)) and len(gp) >= 3:
+     vals = tuple(float(v) for v in gp[:3])
+     if all(math.isfinite(v) for v in vals):
+      return vals
+   except Exception:
+    pass
+ occ_p = Path(map_root) / 'map.occ.npz'
+ if occ_p.is_file():
+  try:
+   g = np.load(io.BytesIO(occ_p.read_bytes()))
+   if 'plane' in g and len(g['plane']) >= 3:
+    return tuple(float(v) for v in g['plane'][:3])
+  except Exception:
+   pass
+ return None
+
+def _auto_floor_seed(pts):
+ z = pts[:, 2]
+ lo, hi = float(np.percentile(z, 2)), float(np.percentile(z, 30))
+ band = z[(z >= lo - 0.05) & (z <= hi + 0.35)]
+ if len(band) >= 30 and (float(band.max() - band.min()) >= 0.06):
+  bins = np.arange(float(band.min()), float(band.max()) + 0.05, 0.04)
+  hist, edges = np.histogram(band, bins=bins)
+  k = int(np.argmax(hist))
+  return 0.5 * float(edges[k] + edges[k + 1])
+ return float(np.percentile(z, 8))
+
+def prepare(cloud, floor_seed=None, ground_plane=None):
  global raw,tree,grid,mn,size,N,B,origin,T
  header,body=cloud.split(b'DATA binary\n',1)
  lines=header.splitlines()
- if not all(line in lines for line in (b'FIELDS x y z',b'SIZE 4 4 4',b'TYPE F F F')):fail('map')
+ if not all(line in lines for line in (b'FIELDS x y z',b'SIZE 4 4 4',b'TYPE F F F')):
+  raise ValueError('AS2_ERROR_map: unsupported binary PCD header')
  raw=np.frombuffer(body,'<f4').reshape(-1,3).astype(float)
+ raw=raw[np.isfinite(raw).all(axis=1)]
+ if len(raw)<200:
+  raise ValueError('AS2_ERROR_map: map cloud too small')
  tree=cKDTree(raw)
- if floor_seed is None:
-  verified('map.pgm','302af1d775cb11e8763c3d5d17f75d035c5d1c98880ad383c8dc7be23f37287b')
-  grid=np.load(io.BytesIO(verified('map.occ.npz','2bc8295a1b36ef32507938a513afdfe9b7217f56a070ab6511fbcc93629dbfc5')))
-  a,b,c=grid['plane']
-  mn=np.array([-18.,-39.]);size=np.ceil(([26.,13.]-mn)/h).astype(int)
+ grid=None
+ occ_p = Path(root) / 'map.occ.npz'
+ if occ_p.is_file():
+  try:
+   grid=np.load(io.BytesIO(occ_p.read_bytes()))
+  except Exception:
+   grid=None
+
+ gp = ground_plane if (ground_plane is not None and len(ground_plane) >= 3) else None
+ if gp is None and floor_seed is None:
+  gp = _load_ground_plane_from_root(root)
+
+ if gp is not None:
+  a,b,c = float(gp[0]), float(gp[1]), float(gp[2])
   B=basis(np.array([-a,-b,1.]))
   origin=np.array([0.,0.,c])
  else:
-  normal,depth=ground(raw,np.array([0.,0.,1.]),floor_seed)
-  if normal[2]<.98:fail('floor')
+  fseed = float(floor_seed) if floor_seed is not None else _auto_floor_seed(raw)
+  normal,depth=ground(raw,np.array([0.,0.,1.]),fseed)
+  if normal[2]<.96:
+   raise ValueError('AS2_ERROR_floor: fitted floor normal tilted')
   B=basis(normal);origin=depth*normal
-  mn=np.array([-12.,-15.]);size=np.ceil(([13.,7.]-mn)/h).astype(int);N=384
- T=rfft2(signed((raw-origin)@B,True))
+
+ proj = (raw - origin) @ B
+ band_mask = (proj[:, 2] >= float(edges[0])) & (proj[:, 2] <= float(edges[-1]))
+ ref_xy = proj[band_mask, :2] if int(band_mask.sum()) >= 200 else proj[:, :2]
+ # Use robust 0.2..99.8% quantiles so glass/window fly-points outside the building never bloat the 2D FFT grid
+ pmin = np.floor(np.percentile(ref_xy, 0.2, axis=0)) - 1.5
+ pmax = np.ceil(np.percentile(ref_xy, 99.8, axis=0)) + 1.5
+ mn = pmin.astype(float)
+ size = np.maximum(16, np.ceil((pmax - mn) / h).astype(int))
+ # Pad by >= 140 cells (~16.8m) so circular FFT correlation never wraps across opposite map edges
+ N = max(384, int(next_fast_len(int(max(size[0], size[1])) + 140)))
+ T=rfft2(signed(proj,True))
 
 def seed(dset, name, sha):
  global root
